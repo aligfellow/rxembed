@@ -581,6 +581,44 @@ def test_accepted_conformer_writes_the_name_in_its_notes_frame():
     assert ".TBP:" in rx.cxsmiles(sphere)  # without notes the conformer reads its best fit
 
 
+def test_metal_shapes_reads_a_borderline_sphere_independently_of_notes():
+    """The same sites and coordinates give the same two fits even when the accepted CX shape is SPY."""
+    iso, sphere = _cadmium_near_tie()
+    noted = mol_from_species(iso)
+    noted.AddConformer(Chem.Conformer(sphere.GetConformer()), assignId=True)
+    metal = iso.centres[0].atom
+
+    readings = rx.metal_shapes(noted)
+
+    assert readings == rx.metal_shapes(sphere)
+    fit = readings[metal]
+    assert fit is not None
+    assert fit["status"] == "borderline"
+    assert list(fit["residuals"]) == ["TBP", "SPY"]
+    assert fit["residuals"]["TBP"] < fit["residuals"]["SPY"]
+
+
+def test_metal_shapes_reads_the_selected_conformer():
+    """A donor at the metal has no direction in the selected conformer."""
+    iso, sphere = _cadmium_near_tie()
+    centre = iso.centres[0]
+    collapsed = Chem.Conformer(sphere.GetConformer())
+    collapsed.SetAtomPosition(centre.vertices[0].atoms[0], collapsed.GetAtomPosition(centre.atom))
+    cid = sphere.AddConformer(collapsed, assignId=True)
+
+    assert rx.metal_shapes(sphere)[centre.atom] is not None
+    assert rx.metal_shapes(sphere, cid) == {centre.atom: None}
+
+
+def test_metal_shapes_reads_haptic_faces_as_sites():
+    """The four diene carbons fill one vertex opposite the three carbonyl sites."""
+    mol = _embedded(ISOPRENE_FE_CO3)
+    (fit,) = rx.metal_shapes(mol).values()
+
+    assert fit is not None
+    assert next(iter(fit["residuals"])) == "TET"
+
+
 def test_specification_cites_each_centres_shape_on_its_conformer():
     """Accepted records cite this reading; a species without a conformer cites none."""
     iso, sphere = _cadmium_near_tie()

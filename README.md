@@ -201,6 +201,20 @@ cid = trans_confs.ids[0]
 print(trans_confs.check()[cid].shape)  # e.g. Pd4 SPL 0.070 (next SEE 0.322)
 ```
 
+`rx.metal_shapes(mol, conf_id=-1)` reads one conformer on its drawn donor graph. It returns one entry per
+bound metal, keyed by input atom index, or an empty dict for an organic molecule. Entries give the two leading
+residuals in best-first order and a status. An unreadable sphere gives None.
+
+```python
+for metal, fit in rx.metal_shapes(trans_confs.mol, cid).items():
+    if fit is not None:
+        print(metal, fit["residuals"], fit["status"])
+```
+
+An exact ranking with a good fit and a gap below 0.01 is `borderline`. The other statuses are `clear`,
+`distorted`, and `approximate`. A close second fit can explain different CX shape labels on similar donor
+spheres. Seating and stereo still determine the exact CX identity.
+
 `rx.ligands(mol)` splits a complex into ligands.
 
 ## XYZ Input

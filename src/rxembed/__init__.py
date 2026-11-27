@@ -6,7 +6,7 @@ from rxembed.ensemble import Coembedded, CoembeddedSet, Ensemble, EnsembleSet, S
 from rxembed.geometry.bounds import EmbedParams
 from rxembed.geometry.constraints import Constraints, Template, match
 from rxembed.geometry.relax import CoEmbedParams
-from rxembed.identity.reading import Identity, cxsmiles, identity, smiles
+from rxembed.identity.reading import CoordinationShape, Identity, cxsmiles, identity, metal_shapes, smiles
 from rxembed.identity.smiles_io import parse_smiles
 from rxembed.metal.centres import ligands
 from rxembed.perception.changes import changes
@@ -24,6 +24,7 @@ __all__ = [
     "CoembeddedSet",
     "Comparison",
     "Constraints",
+    "CoordinationShape",
     "EmbedParams",
     "EmbeddingError",
     "Ensemble",
@@ -43,6 +44,7 @@ __all__ = [
     "ligands",
     "logger",
     "match",
+    "metal_shapes",
     "minimize",
     "parse_smiles",
     "read_graph",
