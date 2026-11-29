@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import csv
 import json
+import math
 import multiprocessing as mp
 import os
 import re
@@ -23,11 +24,12 @@ from rdkit.SimDivFilters import rdSimDivPickers
 
 import rxembed as rx
 from rxembed.graph import COORDINATION_METALS
+from rxembed.metal.stereo import remove_routine_hydrogens
 
 HERE = Path(__file__).resolve().parent
 _PT = Chem.GetPeriodicTable()
 _SEEDS = (42, 7, 1234)  # tried in order per structure; stop at the first that round-trips
-_MAX_MATCHES = 500  # cap on symmetry-equivalent substructure matches searched for core_rmsd
+_MAX_MATCHES = 500  # bound the full-graph symmetry search, including permutations outside the measured core
 _CARBORANE_B = 5  # boron count at which a B/C row reads as a carborane cage, out of the tmQMg sample
 FIELDS = "id status stage detail seed seconds core_rmsd metal stereo kappa eta".split()
 
@@ -219,7 +221,14 @@ def _flattened(mol):
     """Copy `mol` with formal charges zeroed and every bond set to a plain single bond, so a resonance
     split or a dative/covalent difference cannot fracture a substructure match.
     """  # noqa: D205
-    mol = Chem.Mol(mol)
+    keep = {
+        n.GetIdx()
+        for atom in mol.GetAtoms()
+        if atom.GetAtomicNum() in COORDINATION_METALS
+        for n in atom.GetNeighbors()
+        if n.GetAtomicNum() == 1
+    }
+    mol = remove_routine_hydrogens(mol, keep).mol
     for atom in mol.GetAtoms():
         atom.SetFormalCharge(0)
         atom.SetNoImplicit(True)
@@ -234,24 +243,29 @@ def core_rmsd(ref, mol):
     `mol` (embedded fresh from `ref`'s own CX string, so its atom order does not match `ref`'s).
 
     Sites are matched between the two mols by element and graph position, never by index: a full-graph
-    substructure search on both mols, flattened (see `_flattened`), finds every symmetry-consistent
+    substructure search on both mols, flattened (see `_flattened`), finds symmetry-consistent
     correspondence (e.g. which of two equivalent Cl legs maps to which); the correspondence giving the
     lowest RMSD over the metal(s) and their directly bonded donor atoms is kept.
+
+    Remove routine H before matching so their permutations cannot exhaust the match cap; metal-bound H stay in the
+    graph and the measured core. An exhausted search cannot establish a nonzero minimum: report NaN instead.
     """  # noqa: D205
+    ref, mol = _flattened(ref), _flattened(mol)
     metals = [a.GetIdx() for a in ref.GetAtoms() if a.GetAtomicNum() in COORDINATION_METALS]
     if not metals:
         return float("nan")
     sites = metals + sorted({n.GetIdx() for m in metals for n in ref.GetAtomWithIdx(m).GetNeighbors()})
-    matches = _flattened(mol).GetSubstructMatches(_flattened(ref), uniquify=False, maxMatches=_MAX_MATCHES)
+    matches = mol.GetSubstructMatches(ref, uniquify=False, maxMatches=_MAX_MATCHES + 1)
     if not matches:
         return float("nan")
     ref_pos, mol_pos = ref.GetConformer().GetPositions(), mol.GetConformer().GetPositions()
     target = _positions_mol(ref_pos[sites])
     identity = [[(i, i) for i in range(len(sites))]]
-    return min(
-        rdMolAlign.GetBestRMS(_positions_mol(mol_pos[[match[i] for i in sites]]), target, map=identity)
-        for match in matches
+    projections = {tuple(match[i] for i in sites) for match in matches}
+    rmsd = min(
+        rdMolAlign.GetBestRMS(_positions_mol(mol_pos[list(match)]), target, map=identity) for match in projections
     )
+    return float("nan") if len(matches) > _MAX_MATCHES and rmsd > 0.0 else rmsd
 
 
 def _short(err):
@@ -353,7 +367,9 @@ def _attempt(q, path, charge, seed):
         return
     rmsd = ""
     with contextlib.suppress(Exception):
-        rmsd = f"{core_rmsd(ref, mol):.4f}"
+        measured = core_rmsd(ref, mol)
+        if math.isfinite(measured):
+            rmsd = f"{measured:.4f}"
     try:
         cx_embed = rx.cxsmiles(mol)
     except Exception as exc:

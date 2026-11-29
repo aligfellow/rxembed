@@ -3,6 +3,7 @@
 Read each structure's XYZ, write it as a CX SMILES, and embed that CX string fresh; it passes when the
 freshly embedded structure's own CX matches the input's. Each results CSV row also carries timing, core
 RMSD, the metal, and kappa/eta denticity; see `run.py`'s `FIELDS` for the exact columns.
+Blank core RMSDs are unavailable measurements, including searches that exhaust the symmetry cap.
 
 ## Commands
 
@@ -10,6 +11,7 @@ RMSD, the metal, and kappa/eta denticity; see `run.py`'s `FIELDS` for the exact 
 just bench                   # the 100 shipped fixtures, compared against baseline.csv
 just bench tmqmg --size N    # a MaxMin-diverse sample of a local tmQMg clone (RXEMBED_TMQMG_DIR)
 just bench-plot              # regenerate benchmark/figures/*.png from a results CSV
+uv run python -m pytest -q benchmark/test_run.py  # core-RMSD matching regressions
 ```
 
 To accept a measured change, copy the new results CSV over `benchmark/baseline.csv`.
