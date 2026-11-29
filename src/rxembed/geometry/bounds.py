@@ -293,8 +293,9 @@ def coordination_reach(cons, native):
 
     `native` is copied, never repaired. Each requested distance owns its cell and no angle row reaches it, as in the
     seed bounds, so a ``fix=`` on two donors makes no cis or trans choice. Each metal-distance window is widened by its
-    acceptance tolerance; angle rows and native reach are not, so the screen refuses some species acceptance would take.
-    Haptic-centroid rows are left out, since a hard centroid equality could exclude a distortion acceptance takes.
+    acceptance tolerance. Only metal-centred or fixed angles bound the screen: donor-direction angles are soft priors,
+    not postconditions. Native reach stays a model bound. Haptic-centroid rows are left out, since a hard centroid
+    equality could exclude a distortion acceptance takes.
     """
     matrix = native.copy()
     for atoms, (lo, hi) in cons.distances.items():
@@ -311,6 +312,8 @@ def coordination_reach(cons, native):
     if not DistanceGeometry.DoTriangleSmoothing(basis):
         return matrix
     for (i, j, k), angles in cons.angles.items():
+        if j not in cons.metals and (i, j, k) not in cons.fixed:
+            continue
         if cons.haptic.keys() & {i, j, k} or canonical_key((i, k)) in cons.distances:
             continue
         left = basis[max(i, j), min(i, j)], basis[min(i, j), max(i, j)]

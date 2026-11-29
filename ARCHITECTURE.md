@@ -83,6 +83,8 @@ NetworkX, `workflow` the optional extras, and `api` and `ensemble` compose them.
 relations filter candidates; the complete labelled graph decides equivalent assignments, canonical frames and
 handedness. `metal/polyhedra` supplies the geometric frame groups; the foundation `stereo` owns native CX stereo
 encoding.
+`metal/orientation` owns donor typing and plane requirements; `engine/seeding` restores the native donor
+carriers needed by DG, and `workflow/geom_check` consumes the same typing when it judges planes.
 
 ## Open gaps
 

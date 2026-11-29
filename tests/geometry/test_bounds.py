@@ -252,3 +252,15 @@ def test_pair_preferences_steer_rdkits_seed_refinement():
         positions = [methanes.GetConformer(cid).GetPositions() for cid in ids]
         spans.append(np.mean([np.linalg.norm(p[0] - p[1]) for p in positions]))
     assert spans[0] < spans[1] < spans[2]
+
+
+def test_coordination_reach_projects_only_fixed_donor_angles():
+    native = np.triu(np.full((3, 3), math.inf), 1)
+    native[2, 1], native[1, 2] = 1.3, 1.4
+    angle = (0, 1, 2)
+    cons = Constraints(metals={0}, distances={(0, 1): (2.0, 2.1)}, angles={angle: (108.0, 180.0)})
+    soft = bnd.coordination_reach(cons, native)
+    fixed = bnd.coordination_reach(replace(cons, fixed={angle: (108.0, 180.0)}), native)
+
+    assert (soft[2, 0], soft[0, 2]) == (0.0, math.inf)
+    assert 2.0 < fixed[2, 0] < fixed[0, 2] < 4.0

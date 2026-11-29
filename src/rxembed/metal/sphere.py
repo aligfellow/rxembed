@@ -745,7 +745,7 @@ def _radial_windows(sphere):
             angles.update(orient_donor(mol, metal, d, sphere.real, hyb=hyb, stripped=stripped, metals=bound[d]))
             coplanar += coplanar_donor(mol, metal, d, sphere.real, hyb=hyb)
     if sphere.donor_orientation:
-        coplanar += ring_hinge(mol, metal, sphere.sigma)
+        coplanar += ring_hinge(mol, metal, sphere.sigma, hyb=hyb)
     return Constraints(distances=distances, pulls=pulls, angles=angles, coplanar=coplanar, haptic=haptic)
 
 

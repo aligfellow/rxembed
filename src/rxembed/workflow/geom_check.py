@@ -31,7 +31,7 @@ from rxembed.geometry.constraints import (
 )
 from rxembed.geometry.relax import bond_violations
 from rxembed.graph import COORDINATION_METALS, haptic_sites, metal_indices, no_aromatic_axis
-from rxembed.metal.orientation import stripped_hybridisation
+from rxembed.metal.orientation import pyramidal_atoms, stripped_hybridisation
 from rxembed.metal.shape import declared_donors, donor_orientation, metal_overbond, spheres
 from rxembed.perception.changes import specified_like, stereo_change
 from rxembed.utils import (
@@ -186,7 +186,7 @@ def over_compression(mol, pos, exclude=frozenset()) -> list[Violation]:
     return out
 
 
-def planarity(mol, pos, exclude=frozenset()) -> list[Violation]:
+def planarity(mol, pos, exclude=frozenset(), *, hyb=None) -> list[Violation]:
     """Return each sp2 carbon off its neighbours' plane and each puckered aromatic ring.
 
     Nitrogen is left out, since an aniline N is pyramidal even where RDKit says sp2, and `conjugation` reads a twisted
@@ -218,8 +218,11 @@ def planarity(mol, pos, exclude=frozenset()) -> list[Violation]:
     graph = Chem.Mol(mol)
     Chem.GetSymmSSSR(graph)
     rings = graph.GetRingInfo()
+    pyramidal = pyramidal_atoms(mol, hyb)
     for ring, bonds in zip(rings.AtomRings(), rings.BondRings(), strict=True):
-        if any(i in exclude for i in ring) or not all(graph.GetAtomWithIdx(i).GetIsAromatic() for i in ring):
+        if any(i in exclude or i in pyramidal for i in ring) or not all(
+            graph.GetAtomWithIdx(i).GetIsAromatic() for i in ring
+        ):
             continue
         smaller_edges = sum(rings.MinBondRingSize(bond) < len(ring) for bond in bonds)
         if smaller_edges > 1:
@@ -368,13 +371,13 @@ def report(mol, conf_id, *, constraints, donors, check_windows, specified) -> Ge
     exclude = core | set(metals)  # dative, not vdW
     coordination = spheres(mol, pos, donors)
     bound = Counter(d for sphere in coordination.values() for d in sphere)
-    hyb = stripped_hybridisation(mol, bound) if coordination else {}
+    hyb = stripped_hybridisation(mol, bound)
     coord_c = _coordinating_carbons(mol, coordination, hyb, constraints)
     v: list[Violation] = []
     v += bond_violations(mol, pos, core, constraints.distances)
     v += clashes(mol, pos, exclude=exclude, coordination=coordination)
     v += over_compression(mol, pos, exclude=exclude)
-    v += planarity(mol, pos, exclude=exclude | coord_c)
+    v += planarity(mol, pos, exclude=exclude | coord_c, hyb=hyb)
     v += conjugation(mol, pos, exclude=exclude, flex=_eta2_pi_atoms(mol, pos, donors, coordination) | coord_c)
     v += metal_overbond(mol, pos, donors)
     v += donor_orientation(mol, pos, donors, core, hyb=hyb)
