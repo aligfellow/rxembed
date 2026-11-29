@@ -326,8 +326,9 @@ walk.dump_trajectory("cleanup.xyz")
 
 `n`, `seed` and `threads` go to `rx.embed`; everything else about seeding is one `rx.EmbedParams`. The default
 model is RDKit's `KDG()` with bounded all-in-one refinement; seeds still missing come from random starts, refined
-first by the legacy implementation and then by all-in-one. Pass another model as `native` to keep its own search
-settings:
+first by the legacy implementation and then by all-in-one. If no seeds are found, `knowledge=None` allows a retry
+with bounds taking precedence over incompatible native collinearity. `knowledge=True` retains that native geometry
+and `knowledge=False` disables basic geometry terms. Pass another model as `native` to keep its own search settings:
 
 ```python
 from rdkit.Chem import rdDistGeom

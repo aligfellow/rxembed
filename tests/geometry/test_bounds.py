@@ -12,8 +12,9 @@ from unittest import mock
 import numpy as np
 import pytest
 from rdkit import Chem
-from rdkit.Chem import rdDistGeom
+from rdkit.Chem import rdDistGeom, rdMolTransforms
 
+import rxembed as rx
 from rxembed.geometry import bounds as bnd
 from rxembed.geometry.constraints import Constraints, CoplanarRow, resolve_core
 from rxembed.graph import surrogate_all_metals
@@ -99,6 +100,81 @@ def test_seeding_leaves_a_native_object_as_set_even_on_timeout(monkeypatch):
     with pytest.raises(TimeoutError, match=r"native RDKit embedding exceeded timeout=0s; raise native\.timeout"):
         bnd.seed_coordinates(_graph("CCCC"), Constraints(), 10, sampling)
     assert ([call.args[1] for call in timeout.call_args_list], _settings(native)) == ([10], before)  # its one search
+
+
+@pytest.mark.parametrize("ring_size", [6, 7, 8])
+@pytest.mark.parametrize("metal", ["", "Cu", "Ag"], ids=["free", "Cu", "Ag"])
+def test_default_sampling_builds_bent_cyclic_alkynes(ring_size, metal):
+    backbone = "C" * (ring_size - 2)
+    smiles = f"[I-]->[{metal}+]1<-[C]2#[C]->1{backbone}2" if metal else f"C1#C{backbone}1"
+    source = rx.parse_smiles(smiles)
+
+    ensemble = rx.embed(source, n=1, seed=42, threads=1)
+
+    assert rx.smiles(ensemble.mol) == rx.smiles(source)
+
+
+@pytest.mark.parametrize("smiles", ["CC#CC", "CC#N", "C=C=C"])
+def test_default_sampling_keeps_compatible_native_collinearity(smiles):
+    ensemble = rx.embed(smiles, n=1, seed=42, threads=1)
+
+    assert rdMolTransforms.GetAngleDeg(ensemble.mol.GetConformer(), 0, 1, 2) >= 179
+
+
+@pytest.mark.parametrize("smiles", ["C1#CCCCCCCC1", "C1#CCCCCCCCCC1"])
+@pytest.mark.parametrize("n", [1, 4])
+def test_default_sampling_keeps_a_successful_native_search(smiles, n):
+    native = rx.embed(smiles, n=n, seed=42, threads=1, params=rx.EmbedParams(knowledge=True))
+    automatic = rx.embed(smiles, n=n, seed=42, threads=1)
+
+    np.testing.assert_array_equal(
+        [c.GetPositions() for c in automatic.mol.GetConformers()],
+        [c.GetPositions() for c in native.mol.GetConformers()],
+    )
+
+
+@pytest.mark.parametrize("smiles", ["CC#CC", "CC#N", "C=C=C"])
+def test_fixed_angle_overrides_conflicting_native_collinearity(smiles):
+    ensemble = rx.embed(smiles, n=1, seed=42, threads=1, fix={(0, 1, 2): 140.0})
+
+    assert rx.smiles(ensemble.mol) == smiles
+    assert rdMolTransforms.GetAngleDeg(ensemble.mol.GetConformer(), 0, 1, 2) == pytest.approx(140, abs=1)
+
+
+@pytest.mark.parametrize("smiles", ["c1ccccc1C1C#CCCC1", "CC(=O)N1C#CCCC1"])
+def test_native_planarity_survives_bent_multiple_bonds(smiles):
+    ensemble = rx.embed(smiles, n=2, seed=42, threads=1, stereo="free")
+    mol = ensemble.mol
+    planes = [list(ring) for ring in Chem.GetSymmSSSR(mol) if all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in ring)]
+    planes.extend(
+        [atom.GetIdx(), *(n.GetIdx() for n in atom.GetNeighbors())]
+        for atom in mol.GetAtoms()
+        if atom.GetHybridization() == Chem.HybridizationType.SP2 and atom.GetDegree() == 3
+    )
+    deviations = []
+    for conf in mol.GetConformers():
+        for atoms in planes:
+            pos = conf.GetPositions()[atoms]
+            pos -= pos.mean(axis=0)
+            deviations.append(np.max(np.abs(pos @ np.linalg.svd(pos)[2][-1])))
+
+    assert max(deviations) < 0.01
+
+
+@pytest.mark.parametrize("mode", ["on", "off", "native KDG", "native DG"])
+def test_sampling_preserves_explicit_geometry_knowledge(mode):
+    params = {
+        "on": rx.EmbedParams(knowledge=True),
+        "off": rx.EmbedParams(knowledge=False),
+        "native KDG": rx.EmbedParams(native=rdDistGeom.KDG()),
+        "native DG": rx.EmbedParams(native=rdDistGeom.ETDG()),
+    }[mode]
+    if mode in {"on", "native KDG"}:
+        with pytest.raises(rx.EmbeddingError, match="no conformer satisfied"):
+            rx.embed("C1#CCCCCCC1", n=1, seed=42, threads=1, params=params)
+    else:
+        ensemble = rx.embed("C1#CCCCCCC1", n=1, seed=42, threads=1, params=params)
+        assert rx.smiles(ensemble.mol) == "C1#CCCCCCC1"
 
 
 def test_each_seed_phase_draws_only_the_shortfall_until_timeout(monkeypatch):

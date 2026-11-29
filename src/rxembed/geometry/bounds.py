@@ -28,6 +28,12 @@ logger = logging.getLogger("rxembed.bounds")  # under the "rxembed" tree `set_ve
 DEFAULT_SEED = 0xF00D  # the one embed seed default; a probe may state its own, but never *no* seed
 _MAX_SMOOTH_TOL = 0.4  # crossover ratio (not Angstrom) beyond which smoothing gives up
 MAX_SEED_COUNT = 250  # bound one RDKit DG search; stereo selection reuses this ceiling in small serial batches
+# RDKit's _setBondsAndAngles / DistGeom::addAngleTerms flag these paths as 179-180 degree angles.
+_NATIVE_LINEAR_MIN = math.radians(179.0)
+_LINEAR_PATHS = (
+    (Chem.MolFromSmarts("*~*#*"), Chem.BondType.TRIPLE, Chem.BondType.DOUBLE),
+    (Chem.MolFromSmarts("*=[D2]=*"), Chem.BondType.DOUBLE, Chem.BondType.SINGLE),
+)
 
 
 def bounds_matrix(mol, params=None):
@@ -66,7 +72,8 @@ class EmbedParams:
 
     `native` selects RDKit's own `EmbedParameters` in place of rxembed's bounded KDG search and is kept by reference:
     RDKit's object cannot be copied, so do not share it between concurrent embeds. `prune_rms` and `knowledge` of None
-    let the model decide: rxembed's prunes at 0.1 with basic knowledge on, a native object keeps its own.
+    let the model decide: rxembed prunes at 0.1 and retries conflicting native collinearity after seeding fails;
+    a native object keeps its own settings.
     """
 
     prune_rms: float | None = None
@@ -158,7 +165,7 @@ def probe_conformer(mol, seed):
     Probes choose contact atoms, not conformer diversity, so require an explicit reproducible seed.
     """
     work = Chem.Mol(mol)
-    if not _embed_batch(work, 1, embed_parameters(seed), fallback=True):
+    if not _embed_batch(work, 1, embed_parameters(seed), model=EmbedParams()):
         return None
     return work
 
@@ -445,6 +452,49 @@ def _bounds_constraints(cons, params):
     )
 
 
+def _without_conflicting_linearity(mol, params, bm):
+    """Suppress native collinearity flags in a helper graph where the original bounds forbid linearity.
+
+    Lower the affected bond orders only in this RDKit view, retaining its hybridisations and supplying the original
+    bounds, including bond lengths. This removes the flagged angle terms at both ends of a bond while preserving
+    native plane and torsion terms. The chemical graph is untouched.
+    """
+    paths = [
+        (atoms, order, lowered)
+        for query, order, lowered in _LINEAR_PATHS
+        for atoms in mol.GetSubstructMatches(query, maxMatches=0)
+    ]
+    if not paths:
+        return mol
+    bm = bounds_matrix(mol, params) if bm is None else bm
+    changes = {}
+    for (i, j, k), order, lowered in paths:
+        windows = [(bm[max(a, b), min(a, b)], bm[min(a, b), max(a, b)]) for a, b in ((i, j), (j, k), (i, k))]
+        if any(not 0 < lo <= hi or not math.isfinite(hi) for lo, hi in windows):
+            continue
+        angles = triangle_angles(*windows)
+        if angles is None or angles[1] >= _NATIVE_LINEAR_MIN:
+            continue
+        for a, b in ((i, j), (j, k)):
+            bond = mol.GetBondBetweenAtoms(a, b)
+            if bond.GetBondType() == order:
+                changes[bond.GetIdx()] = lowered
+    if not changes:
+        return mol
+    rw = Chem.RWMol(mol)
+    for idx, order in changes.items():
+        bond = rw.GetBondWithIdx(idx)
+        for atom in (bond.GetBeginAtom(), bond.GetEndAtom()):
+            atom.SetNumExplicitHs(mol.GetAtomWithIdx(atom.GetIdx()).GetTotalNumHs())
+            atom.SetNoImplicit(True)
+        bond.SetBondType(order)
+    work = rw.GetMol()
+    work.UpdatePropertyCache(strict=False)
+    params.SetBoundsMat(bm)
+    logger.debug("DG: bounds replace native collinearity on bond(s) %s", sorted(changes))
+    return work
+
+
 def seed_bounds(mol, cons, sampling):
     """Return the smoothed bounds matrix `seed_coordinates` draws `mol` from, haptic centroid rows last."""
     native, _prune_rms = _native_params(sampling)
@@ -464,6 +514,7 @@ def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
     embed_params = params.native
     seed, threads = sampling.seed, sampling.threads
     p, prune_rms = _native_params(sampling)
+    bm = None
     if embed_params is None:
         p.enforceChirality = enforce_chirality
         if cons.seed_cpci:
@@ -491,7 +542,7 @@ def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
     try:
         for name, value in overrides.items():
             setattr(p, name, value)
-        ids = _embed_batch(work, search_count, p, fallback=embed_params is None)
+        ids = _embed_batch(work, search_count, p, model=params, bounds=bm)
     finally:
         for name, value in previous.items():
             setattr(p, name, value)
@@ -512,7 +563,28 @@ def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
 _SEED_PHASES = ((False, False), (True, True), (False, True))
 
 
-def _embed_batch(mol, n, params, *, fallback):
+def _embed_batch(mol, n, params, *, model, bounds=None):
+    """Keep native seeds, retrying a compatible helper graph only after total failure of the automatic model."""
+    previous = {
+        name: getattr(params, name)
+        for name in ("useLegacyImplementation", "useRandomCoords", "clearConfs", "basinThresh", "initialEmbeddingMode")
+        if hasattr(params, name)
+    }
+    ids = _seed_phases(mol, n, params, fallback=model.native is None)
+    if ids or model.native is not None or model.knowledge is not None:
+        return ids
+    work = _without_conflicting_linearity(mol, params, bounds)
+    if work is mol:
+        return ids
+    for name, value in previous.items():
+        setattr(params, name, value)
+    logger.info("DG: no native seeds; retrying a helper graph compatible with the bounds")
+    ids = _seed_phases(work, n, params, fallback=True)
+    _bring_real_confs(mol, work, ids)
+    return ids
+
+
+def _seed_phases(mol, n, params, *, fallback):
     """Draw a native batch through `_SEED_PHASES`, each later phase drawing only the shortfall.
 
     Successes stay on one Mol so pruning spans every phase, and each samples with the same seed. An explicit native
