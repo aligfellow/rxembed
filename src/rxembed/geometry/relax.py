@@ -317,6 +317,9 @@ def _uff_surrogate_graph(mol, cons):
             and not any(neighbor.GetAtomicNum() == 5 for neighbor in atom.GetNeighbors())  # noqa: PLR2004  boron
         ):
             surrogate_z = CARBON_Z
+            # A terminal triple bond needs the linear carbon type even when RDKit labels the boron S.
+            if atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() == Chem.BondType.TRIPLE:
+                atom.SetHybridization(Chem.HybridizationType.SP)
         if surrogate_z is None:
             return None
         atom.SetAtomicNum(surrogate_z)
