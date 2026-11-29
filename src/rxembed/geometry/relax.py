@@ -14,6 +14,7 @@ from rdkit import Chem, rdBase
 from rdkit.Chem import GetPeriodicTable, rdDistGeom, rdForceFieldHelpers, rdMolAlign, rdtrajectory
 from rdkit.Geometry import Point3D
 
+from rxembed.geometry.constraints import canonical_key
 from rxembed.geometry.mechanisms import MECHANISM_ORDER
 from rxembed.graph import (
     COORDINATION_METALS,
@@ -23,7 +24,7 @@ from rxembed.graph import (
     strip_phantoms,
     surrogate_all_metals,
 )
-from rxembed.utils import CARBON_Z, Violation, atom_label
+from rxembed.utils import CARBON_Z, STRAIGHT, Violation, atom_label, bond_angle
 
 if TYPE_CHECKING:
     from rxembed.geometry.constraints import Constraints
@@ -37,6 +38,9 @@ MAX_ITERS = 2000  # the one restrained-UFF iteration cap: every relax entry poin
 BOND_SLACK = 0.16  # Å: clean builds settle a ligand bond within this of its native 1-2 bound; stretched ones leave it
 CLASH_TOL = 0.7  # a pair inside this multiple of its covalent-radius sum has fused
 _PT = GetPeriodicTable()
+_SULFUR_Z = 16
+_OCTAHEDRAL_COORDINATION = 6
+_SULFUR_TRANS_WINDOW = (175.0, STRAIGHT)  # deg: let a six-coordinate sulfur shell bend near its trans axes
 _MAIN_GROUP_Z = frozenset(range(3, 89)) - COORDINATION_METALS  # every main-group element, d/f-block excluded
 # The main-group element one row up with the same valence electron count; period 2 has none.
 _LIGHTER_CONGENER = {
@@ -291,11 +295,20 @@ def _neutralise_charge_states(rw, indices):
     return rw
 
 
-def _uff_surrogate_graph(mol, cons):
-    """Return ``(graph, cons, replacements)``: untypeable atoms swapped for typeable ones, bonds held at real radii.
+def _six_coordinate_sulfur(atom):
+    """Return whether sulfur has six single-bonded neighbours."""
+    return (
+        atom.GetAtomicNum() == _SULFUR_Z
+        and atom.GetDegree() == _OCTAHEDRAL_COORDINATION
+        and all(b.GetBondType() == Chem.BondType.SINGLE for b in atom.GetBonds())
+    )
 
-    A missing type takes its lighter congener, or carbon for a lone boron; a rejected charge state is neutralised. None
-    when nothing needs a change or no swap types the graph.
+
+def _uff_surrogate_graph(mol, cons):
+    """Return ``(graph, cons, replacements)`` with private UFF types and bonds corrected for element changes.
+
+    A missing type takes its lighter congener, carbon for a lone boron, or SP3 typing for six-coordinate sulfur.
+    A rejected charge state is neutralised. Return None if no typing change is needed or the graph still lacks types.
     """
     missing = _uff_missing_atoms(mol, cons.phantoms)
     rejected = _rejected_charge_states(mol)
@@ -308,6 +321,11 @@ def _uff_surrogate_graph(mol, cons):
     for idx in missing:
         atom = rw.GetAtomWithIdx(idx)
         real_z = atom.GetAtomicNum()
+        if _six_coordinate_sulfur(atom) and atom.GetHybridization() == Chem.HybridizationType.SP3D2:
+            # UFF types the sulfur as SP3 and the per-seed angle windows supply its octahedral geometry.
+            atom.SetHybridization(Chem.HybridizationType.SP3)
+            replacements[idx] = (real_z, real_z)
+            continue
         surrogate_z = _LIGHTER_CONGENER.get(real_z)
         # no linear boron UFF type; a boryl charge may sit on a ring C, so the rule cannot key on B-
         if (
@@ -333,7 +351,8 @@ def _uff_surrogate_graph(mol, cons):
     distances = dict(cons.distances)
     affected = {
         bond.GetIdx()
-        for idx in replacements
+        for idx, (real_z, surrogate_z) in replacements.items()
+        if real_z != surrogate_z or not _six_coordinate_sulfur(out.GetAtomWithIdx(idx))
         for bond in out.GetAtomWithIdx(idx).GetBonds()
         if bond.GetBondType() != Chem.BondType.DATIVE
     }
@@ -381,7 +400,7 @@ class UFFRecord:
 
     statuses: dict = field(default_factory=dict)  # conformer id -> status of its last minimisation, 0 converged
     snapshots: dict | None = None  # conformer id -> frames of its last minimisation; recorded only in a dict
-    surrogates: dict = field(default_factory=dict)  # atom -> (real Z, private UFF Z) element substitution
+    surrogates: dict = field(default_factory=dict)  # atom -> (real Z, private UFF Z) for each retyped atom
     retyped: set = field(default_factory=set)  # private donor -> acceptor dative bond edges
 
 
@@ -394,12 +413,12 @@ def _report_uff_typing(mol, retyped, replacements, record):
     if replacements:
         first_report = any(record.surrogates.get(idx) != pair for idx, pair in replacements.items())
         names = ", ".join(
-            f"{_PT.GetElementSymbol(real_z)}{idx}->{_PT.GetElementSymbol(surrogate_z)}"
+            f"S{idx} (SP3 with octahedral restraints)"
+            if real_z == surrogate_z == _SULFUR_Z and _six_coordinate_sulfur(mol.GetAtomWithIdx(idx))
+            else f"{_PT.GetElementSymbol(real_z)}{idx}->{_PT.GetElementSymbol(surrogate_z)}"
             for idx, (real_z, surrogate_z) in sorted(replacements.items())
         )
-        (logger.warning if first_report else logger.debug)(
-            "UFF: private surrogate typing for %s; radius-corrected bonded terms", names
-        )
+        (logger.warning if first_report else logger.debug)("UFF: private surrogate typing for %s", names)
 
 
 class UFFTarget(NamedTuple):
@@ -423,6 +442,31 @@ def _uff_target(mol, cons, record):
     return target
 
 
+def _surrogate_angle_windows(target, conf):
+    """Keep the three trans axes of a sulfur shell that UFF types as tetrahedral."""
+    angles = {}
+    for centre, elements in target.replacements.items():
+        if elements != (_SULFUR_Z, _SULFUR_Z):
+            continue
+        atom = target.mol.GetAtomWithIdx(centre)
+        if not _six_coordinate_sulfur(atom):
+            continue
+        pos = conf.GetPositions()
+        neighbors = sorted(neighbor.GetIdx() for neighbor in atom.GetNeighbors())
+        pairs = {(i, j): bond_angle(pos[i], pos[centre], pos[j]) for i, j in itertools.combinations(neighbors, 2)}
+        # Find three opposing pairs without assigning any neighbour to two trans slots.
+        opposing = max(
+            (
+                group
+                for group in itertools.combinations(pairs, 3)
+                if len({i for pair in group for i in pair}) == len(neighbors)
+            ),
+            key=lambda group: sum(pairs[pair] for pair in group),
+        )
+        angles.update({(i, centre, j): _SULFUR_TRANS_WINDOW for i, j in opposing})
+    return angles
+
+
 def _restrained_field(target, cid, stiffness):
     """Return the initialised UFF force field of conformer `cid` of a `UFFTarget`, every mechanism's terms added.
 
@@ -433,8 +477,14 @@ def _restrained_field(target, cid, stiffness):
         with rdBase.BlockLogs():
             ff = rdForceFieldHelpers.UFFGetMoleculeForceField(target.mol, confId=cid, ignoreInterfragInteractions=False)
             stage = "constraint setup"
+            conf = target.mol.GetConformer(cid)
+            cons = target.cons
+            if fallback := _surrogate_angle_windows(target, conf):
+                requested = {canonical_key(key) for key in cons.angles}
+                angles = {key: window for key, window in fallback.items() if key not in requested}
+                cons = replace(cons, angles=cons.angles | angles)
             for mechanism in MECHANISM_ORDER:
-                mechanism.uff_terms(ff, target.cons, target.mol.GetConformer(cid), stiffness)
+                mechanism.uff_terms(ff, cons, conf, stiffness)
             ff.Initialize()
     except RuntimeError as error:
         typing = stage == "force-field construction"
