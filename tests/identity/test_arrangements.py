@@ -16,6 +16,7 @@ from tests.geometry_fixtures import placed
 from tests.metal_fixtures import (
     BINAP_PDCL2,
     BUTADIENE_FE_CO3,
+    C3_TACN_CO,
     PD2CL6,
     PT2CL4_AMMINES,
     berry_intermediate,
@@ -41,6 +42,15 @@ CIS_PT_PLACED = (  # cis-PtCl2(NH3)2 by hand: Cl0 Pt1 Cl2 N3 N4
     "[Cl-]->[Pt+2](<-[Cl-])(<-[NH3])<-[NH3]",
     [(2.3, 0, 0), (0, 0, 0), (0, 2.3, 0), (-2.05, 0, 0), (0, -2.05, 0)],
 )
+
+
+def test_monodentate_bond_stereo_keeps_distinct_arrangements():
+    counts = []
+    for last in (r"NCC/C=C\F", "[Cl-]"):
+        source = rf"[Pd+2](<-NCC/C=C/F)(<-NCC/C=C/F)(<-NCC/C=C\F)<-{last}"
+        counts.append(len(rx.isomers(source, geometry="SPL")))
+
+    assert counts == [2, 2]
 
 
 def test_enumerate_isomers_lists_each_arrangement_once():
@@ -98,6 +108,41 @@ def test_enumerate_isomers_lists_each_arrangement_once():
         ("placed Pd(en) asked TET", ethylenediamine, {"geometry": "TET"}, 1),
     ):
         assert len(rx.isomers(smiles, **choices)) == count, name
+
+
+def test_joint_ligand_symmetry_keeps_distinct_donor_orders():
+    """A chiral C3 ligand permits cyclic donor permutations, not arbitrary donor swaps."""
+    mol = rx.parse_smiles(C3_TACN_CO)
+    stereo = {"default": "free"} | {
+        f"C{a.GetIdx()}": "preserve" for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+    }
+
+    assert [len(rx.isomers(mol, geometry="OCT", stereo=stereo, screen=screen)) for screen in (True, False)] == [4, 10]
+
+
+def test_equivalent_bond_stereo_encodings_keep_the_isomer_pool():
+    base = rx.parse_smiles("N1C/C=C/C=C/CN->[Pt+2](<-[Cl-])(<-[Br-])<-1")
+    doubles = [bond.GetIdx() for bond in base.GetBonds() if bond.GetBondType() == Chem.BondType.DOUBLE]
+    pools = {}
+    for tag, count in (
+        (Chem.BondStereo.STEREOE, 2),
+        (Chem.BondStereo.STEREOTRANS, 2),
+        (Chem.BondStereo.STEREOCIS, 3),
+    ):
+        mol = Chem.Mol(base)
+        for index in doubles:
+            mol.GetBondWithIdx(index).SetStereo(Chem.BondStereo.STEREOE)
+        mol.GetBondWithIdx(doubles[0]).SetStereo(tag)
+        reversed_mol = Chem.RenumberAtoms(mol, list(reversed(range(mol.GetNumAtoms()))))
+        names = [
+            {rx.cxsmiles(one) for one in rx.isomers(drawn, geometry="SPL", screen=False)}
+            for drawn in (mol, reversed_mol)
+        ]
+        assert len(names[0]) == count
+        assert names[0] == names[1]
+        pools[tag] = names[0]
+
+    assert pools[Chem.BondStereo.STEREOE] == pools[Chem.BondStereo.STEREOTRANS]
 
 
 def test_reach_screen_drops_unreachable_arrangements_unless_off():

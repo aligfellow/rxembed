@@ -23,7 +23,6 @@ from rxembed.identity.species import (
     centre_from_slots,
     centre_state,
     graph_with_stereo,
-    site_keys,
 )
 from rxembed.metal.centres import (
     canonical_metal_graph,
@@ -37,18 +36,14 @@ from rxembed.metal.polyhedra import (
     POLYHEDRA,
     SLOT_BOND_PROP,
     VACANT,
-    least_frames,
     read_slot_notes,
     record,
     resolve_geometry,
     slot_note,
-    vertex_dirs,
 )
 from rxembed.metal.sphere import LigandFacts
 from rxembed.metal.stereo import (
-    chelate_links,
     donor_classes,
-    equivalent_site_assignments,
     face_orientations,
     remove_routine_hydrogens,
 )
@@ -1139,9 +1134,8 @@ def _tag_centre(facts, atom):
     return centre_from_slots(facts, atom.GetIdx(), geometry, dict(zip(vertices, donors, strict=False)))
 
 
-def _canonical_site_keys(facts, vertices, haptic, winding, at):
-    """Return `site_keys` with each class named by its atoms' written positions `at`."""
-    keys = site_keys(facts, vertices, haptic, winding)
+def _canonical_site_keys(keys, vertices, haptic, at):
+    """Name each site class by its atoms' written positions `at`."""
     positions = {}
     for donor, key in zip(vertices, keys, strict=True):
         if key is not None:
@@ -1155,17 +1149,16 @@ def _ways(facts, centre, sites, at, coupled):
     A centre without coupled donors has only its least way.
     """
     vertices, haptic, winding, _donors = sites
-    keys = _canonical_site_keys(facts, vertices, haptic, winding, at)
-    links = chelate_links(facts.mol, vertices, haptic)
+    symmetry = facts.symmetry(vertices, haptic)
+    keys = _canonical_site_keys(symmetry.labels(vertices, winding), vertices, haptic, at)
     occupied = [v for v, donor in enumerate(vertices) if donor is not VACANT]
     atoms = {v: haptic.get(vertices[v], (vertices[v],)) for v in occupied}
     targets = sorted(occupied, key=lambda v: min(at[atom] for atom in atoms[v]))
-    classes = [None if key is None else key[0] for key in keys]
     geometry = {centre.atom: metal_note(centre)}
     ways = []
-    for slots in least_frames(vertex_dirs(centre.geometry), keys, links):
+    for slots in symmetry.frames(centre.geometry, vertices, labels=keys):
         sources = sorted(occupied, key=lambda v, slots=slots: (slots[v], keys[v][1]))
-        for assigned in equivalent_site_assignments(classes, links, targets=targets, sources=sources):
+        for assigned in symmetry.assignments(vertices, targets=targets, sources=sources):
             notes = {atom: slot_note(slots[s], keys[s][1]) for t, s in assigned.items() for atom in atoms[t]}
             ways.append(
                 (geometry | notes, {atoms[t][0]: atoms[s][0] for t, s in assigned.items() if atoms[t][0] in coupled})

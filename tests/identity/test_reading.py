@@ -20,9 +20,11 @@ import rxembed as rx
 from rxembed.identity.reading import Specification, named_species, observed_labels, read_species
 from rxembed.identity.smiles_io import mol_from_species
 from rxembed.identity.species import Species
+from rxembed.metal.polyhedra import vertex_dirs
 from rxembed.utils import mirror_tag
 from tests.geometry_fixtures import embedded, placed
 from tests.metal_fixtures import (
+    C3_TACN_CO,
     FERROCENE_TWO_FACES,
     ISOPRENE_FE_CO3,
     PT2CL4_AMMINES,
@@ -513,6 +515,28 @@ def test_pins_seat_a_drawing_whose_equivalent_ammines_they_trade():
 
     assert rx.cxsmiles(found) == rx.cxsmiles(drawn)
     assert _trans_chloride(out.mol, out.ids[0]) == _trans_chloride(swapped) != _trans_chloride(cis)
+
+
+def test_pins_preserve_joint_ligand_symmetry():
+    mol = rx.parse_smiles(C3_TACN_CO)
+    stereo = {"default": "free"} | {
+        f"C{a.GetIdx()}": "preserve" for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+    }
+    source = rx.isomers(mol, geometry="OCT", stereo=stereo, screen=False)[0]
+    centre = rx.identity(source).centres[0]
+    positions = {
+        site.atoms[0]: tuple(2 * x for x in direction)
+        for site, direction in zip(centre.vertices, vertex_dirs(centre.geometry), strict=True)
+    }
+    donors = [atom for atom in positions if source.GetAtomWithIdx(atom).GetSymbol() == "N"]
+    for order, permitted in (((1, 2, 0), True), ((1, 0, 2), False)):
+        pins = {centre.atom: (0.0, 0.0, 0.0)} | positions
+        pins.update({donor: positions[donors[k]] for donor, k in zip(donors, order, strict=True)})
+        if permitted:
+            assert len(rx.isomers(source, fix=pins, stereo=stereo, screen=False)) == 1
+        else:
+            with pytest.raises(ValueError, match="pins coordination-sphere atoms"):
+                rx.isomers(source, fix=pins, stereo=stereo, screen=False)
 
 
 def test_isomers_and_embed_take_one_stereo_request_alike():

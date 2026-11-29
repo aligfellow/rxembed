@@ -6,6 +6,7 @@ import itertools
 import math
 from collections import Counter, deque
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from rdkit import Chem
@@ -16,15 +17,14 @@ from rxembed.metal.polyhedra import (
     POLYHEDRA,
     VACANT,
     isomer_permutations,
-    least_frames,
     point_group,
     seat_by_alignment,
     seat_properly,
-    seating_frames,
-    slot_form,
     vertex_dirs,
 )
-from rxembed.metal.stereo import chelate_links
+
+if TYPE_CHECKING:
+    from rxembed.metal.stereo import SiteSymmetry
 
 MAX_ARRANGEMENTS = 1_000  # a resource limit on the arrangements one enumeration lists or scans, not chemistry
 SPAN_TOL = 0.1  # A numerical slack when a graph-derived bite window is conditioned on RDKit bounds
@@ -183,7 +183,7 @@ def order_label(mol, od, geometry, haptic=None):
     return "trans" if tuple(pairs[e]) in poly.trans_pairs else "cis"
 
 
-def input_ordering(mol, metal, donors, geometry, haptic=None, *, classes):
+def input_ordering(mol, metal, donors, geometry, symmetry):
     """Return the order ``donors[order[slot]]`` that seats the conformer's donors on `geometry`, else None.
 
     None without a conformer, a geometry record or a matching vertex count. The fit may reflect, then the hand is
@@ -198,8 +198,8 @@ def input_ordering(mol, metal, donors, geometry, haptic=None, *, classes):
     v_ideal = np.array(dirs_ref, float)
     order = seat_properly(dd, dirs_ref, seat_by_alignment(dd, v_ideal))
     seated = [donors[index] for index in order]
-    keys = [None if donor is VACANT else classes[donor] for donor in seated]
-    frame = least_frames(dirs_ref, keys, chelate_links(mol, seated, haptic))[0]
+    keys = [None if donor is VACANT else symmetry.classes[donor] for donor in seated]
+    frame = symmetry.frames(geometry, seated, labels=keys)[0]
     canonical = [0] * len(order)
     for source, target in enumerate(frame):
         canonical[target] = order[source]
@@ -273,8 +273,8 @@ class SeatingProblem:
     donors: tuple | list
     geometry: str
     haptic: dict
-    classes: dict
-    distances: np.ndarray | None  # the ligand distance matrix of a tethered sphere, else None
+    classes: dict  # candidate labels may distinguish bridges while another centre remains open
+    symmetry: SiteSymmetry
     linked: frozenset = frozenset()
 
 
@@ -292,6 +292,12 @@ def distinct_vertex_orderings(problem, perms=None, *, retained=None, max_arrange
     limit = MAX_ARRANGEMENTS if max_arrangements is None else int(max_arrangements)
     tethered = has_tether(donors, frag, haptic)
     classes = problem.classes
+    if perms is None and not tethered and VACANT not in donors and not haptic:
+        # Candidate labels must prove independent interchangeability; coarse ranks leave E/Z to the exact key.
+        classes = {
+            donor: (label, problem.symmetry.key(donors, [int(site == donor) for site in donors]))
+            for donor, label in classes.items()
+        }
     # Separate equivalent monodentates have one arrangement in every geometry, so skip the factorial pool.
     if (
         perms is None
@@ -318,13 +324,12 @@ def distinct_vertex_orderings(problem, perms=None, *, retained=None, max_arrange
         )
     if retained is not None:
         perms = itertools.chain((retained,), (order for order in perms if order != retained))
-    site = {VACANT: ("vacant",)} | {d: ("donor", classes[d]) for d in donors if d is not VACANT}
+    site = {VACANT: None} | {d: ("donor", classes[d]) for d in donors if d is not VACANT}
     seen, out = set(), []
     for order in perms:
         od = [donors[k] for k in order]  # od[position] = donor atom (or VACANT) at that polyhedron vertex
-        links = chelate_links(mol, od, haptic, problem.distances) if tethered else {}
-        frames = seating_frames(template, tuple(v for v, donor in enumerate(od) if donor is not VACANT))
-        form = min(slot_form(q, [site[donor] for donor in od], links) for q in frames)  # canonical over the frame group
+        keys = [site[donor] for donor in od]
+        form = problem.symmetry.form(geometry, od, labels=keys)
         if form not in seen:
             seen.add(form)
             out.append(order)

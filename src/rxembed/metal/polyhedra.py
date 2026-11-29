@@ -704,31 +704,36 @@ def _oriented_signs(r, poly):
 
 
 class SlotForm(NamedTuple):
-    """Hold one arrangement in one frame as comparable data: its seated site keys and slot-labelled links."""
+    """Hold an arrangement's site keys, slot-labelled links and optional joint graph in one frame."""
 
     seats: tuple  # (slot, site key) per occupied vertex
     links: tuple  # ((slot, slot), graph distance) per same-ligand pair
+    graph: str = ""  # the complete site-labelled ligand graph, when supplied
 
 
-def slot_form(q, keys, links=None):
+def slot_form(q, keys, links=None, *, graph=""):
     """Return the `SlotForm` of the arrangement with site `keys` and labelled `links` in the frame `q`."""
     return SlotForm(
         seats=tuple(sorted((q[v], keys[v]) for v in range(len(q)) if keys[v] is not None)),
         links=tuple(sorted((tuple(sorted(q[v] for v in edge)), label) for edge, label in (links or {}).items())),
+        graph=graph,
     )
 
 
-def least_frames(dirs, keys, links=None):
+def least_frames(dirs, keys, links, frame_key):
     """Return each ``slots[vertex]`` of the seating's frames whose `SlotForm` is least.
 
     `keys` identifies each site (None when vacant) and `links` labels same-ligand pairs by graph distance; neither may
-    depend on atom order. Every frame seats the same arrangement; the first is the canonical one, and a writer folding
-    tied sites must keep its link-preserving donor-to-slot pairing.
+    depend on atom order. `frame_key` refines tied forms with the complete site graph. Every frame seats the same
+    arrangement; the first is the canonical one.
     """
     frames = list(seating_frames(tuple(map(tuple, dirs)), tuple(v for v, key in enumerate(keys) if key is not None)))
     forms = [slot_form(q, keys, links) for q in frames]
     least = min(forms)
-    return [list(q) for q, form in zip(frames, forms, strict=True) if form == least]
+    tied = [q for q, form in zip(frames, forms, strict=True) if form == least]
+    graphs = {q: frame_key(q) for q in tied}
+    tied = [q for q in tied if graphs[q] == min(graphs.values())]
+    return [list(q) for q in tied]
 
 
 _SLOT_NOTE = re.compile(r"^s(\d+)([+\-cPM]?)$")  # a donor's canonical slot and optional haptic face token
@@ -750,12 +755,11 @@ def read_slot_notes(note):
     return slots
 
 
-def handedness(dirs, order, donor_class, chelate_links):
+def handedness(dirs, order, donor_class, chelate_links, frame_key):
     """Return 'delta', 'lambda', or '' for an achiral or incomplete centre.
 
-    Donor symmetry classes and chelate links decorate the seated template; a reflection that keeps both makes it
-    achiral, otherwise the canonical frame's parity gives the hand. A vacancy decorates its vertex as a class of its
-    own.
+    A reflection preserving classes, links and `frame_key` makes it achiral; otherwise the canonical frame's parity
+    gives the hand. A vacancy decorates its vertex as a class of its own.
     """
     n = len(dirs)
     if len(order) != n:
@@ -767,9 +771,13 @@ def handedness(dirs, order, donor_class, chelate_links):
     label = [() if order[v] is VACANT else donor_class[order[v]] for v in range(n)]
     forms = {q: slot_form(q, label, chelate_links) for q in rot | refl}
     base = forms[tuple(range(n))]
-    if any(forms[q] == base for q in refl):  # a mirror fixes labels and bites -> no handedness
+    if any(forms[q] == base and frame_key(q) == frame_key(tuple(range(n))) for q in refl):
         return ""
-    q_star = min(forms, key=lambda q: forms[q])  # the canonicalising frame; its parity is the sign
+    q_star = min(forms, key=lambda q: forms[q])
+    tied = [q for q in forms if forms[q] == forms[q_star]]
+    # Only a tie spanning both parities needs the complete graph to decide the hand.
+    if any(q in rot for q in tied) and any(q in refl for q in tied):
+        q_star = min(tied, key=frame_key)
     return DELTA if q_star in rot else LAMBDA
 
 

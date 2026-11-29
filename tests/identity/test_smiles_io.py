@@ -17,6 +17,7 @@ from rxembed.stereo import LigandStereo, StereoElement, defined_stereo_label
 from tests.geometry_fixtures import embedded, placed
 from tests.metal_fixtures import (
     BUTADIENE_FE_CO3,
+    C3_TACN_CO,
     FERROCENE_TWO_FACES,
     PD2CL6,
     PT2CL4_AMMINES,
@@ -113,6 +114,46 @@ def test_parse_smiles_keeps_an_eta2_ez_drawn_through_its_metal():
     assert read == drawn
 
 
+def test_haptic_contacts_do_not_lock_an_external_alkenes_ez():
+    names = []
+    for text in (
+        r"[CH2-]1/[CH]2=C(/C)N[C-](=O)->[Fe+2]<-2<-1",
+        r"[CH2-]1/[CH]2=C(\C)N[C-](=O)->[Fe+2]<-2<-1",
+    ):
+        mol = rx.parse_smiles(text)
+        written = [rx.smiles(one) for one in _reversed(mol)]
+        assert written == [written[0]] * 2
+        assert rx.smiles(rx.parse_smiles(written[0])) == written[0]
+        names.append(written[0])
+
+    assert len(set(names)) == 2
+
+
+def test_observation_writes_no_hand_depending_on_an_unsupported_centre():
+    mol = Chem.RWMol(Chem.RemoveHs(embedded("CC12CCC(CC1)C2")))
+    metal = mol.GetAtomWithIdx(0)
+    metal.SetAtomicNum(28)
+    metal.SetFormalCharge(2)
+    metal.SetNoImplicit(True)
+    mol.GetAtomWithIdx(1).SetFormalCharge(-1)
+    mol.RemoveBond(0, 1)
+    mol.AddBond(1, 0, Chem.BondType.DATIVE)
+    mol.UpdatePropertyCache(strict=False)
+
+    assert [rx.smiles(one) for one in _reversed(mol.GetMol())] == ["[Ni+2]<-[C-]12CCC(CC1)C2"] * 2
+
+
+def test_embedding_names_no_winding_on_mirror_equivalent_faces():
+    cx = (  # tmQMg MEWCIA: the ligand's two eta2 faces have no independent re/si choice.
+        "[O-][Cl+3]([O-])([O-])[O-]->[Ag+3]123<-[cH]4c5ccccc5ccc5ccccc5[cH]->1[cH-]->2"
+        "c1ccccc1ccc1ccccc1[cH-]->34 |atomProp:4.atomNote.s1:5.atomNote.TSH:6.atomNote.s0:"
+        "21.atomNote.s2:22.atomNote.s2:37.atomNote.s0|"
+    )
+    built = rx.embed(cx, n=1, seed=1234, threads=1)
+
+    assert rx.cxsmiles(built.mol) == cx
+
+
 def test_parse_smiles_refuses_a_string_it_cannot_read_as_written():
     for smiles, message in (
         ("C1CC", "could not parse SMILES"),
@@ -174,6 +215,7 @@ def test_smiles_writes_one_dative_string_for_every_drawing():
         (("CP(C)(C)->[Rh]Cl", "CP(C)(C)->[Rh+]<-[Cl-]"), "C[P](C)(C)->[Rh+]<-[Cl-]"),
         (("CN(C)[Pd](Cl)Cl", "C[N-](C)->[Pd+3](<-[Cl-])<-[Cl-]", forged), "C[N-](C)->[Pd+3](<-[Cl-])<-[Cl-]"),
         (("C[Pd](Cl)(Cl)C", "[CH3-]->[Pd+4](<-[Cl-])(<-[Cl-])<-[CH3-]"), "[CH3-]->[Pd+4](<-[CH3-])(<-[Cl-])<-[Cl-]"),
+        (("[Pd+2]<-[H]C", "C[H]->[Pd+2]"), "C[H]->[Pd+2]"),
         ([_bridging_hydride(e) for e in (((0, 1), (1, 2)), ((1, 2), (0, 1)))], "[BH3-][H]->[Fe+]"),
         ([rx.parse_smiles("[BH3-][H+][BH3-]", remove_hs=False)], "[BH3-][H+][BH3-]"),
         (_reversed(hydrogen_bonded), "[H]1O[N]2=CC=[N+](=O~1)->[Ni]<-2 |Z:6|"),
@@ -230,6 +272,42 @@ def test_each_species_cx_name_reads_back_as_itself():
         names = [rx.cxsmiles(one) for one in species]
         assert len(set(names)) == len(names), name
         assert [rx.cxsmiles(rx.parse_smiles(text)) for text in names] == names, name
+
+
+def test_coordinated_point_hands_name_the_same_species_after_renumbering():
+    mol = rx.isomers("C[N@H]1CC[N@H](C)->[Pt+2]<-1(<-[Cl-])<-[Cl-]", geometry="SPL")[0]
+    name = rx.cxsmiles(mol)
+
+    assert [rx.cxsmiles(one) for one in _reversed(mol)] == [name, name]
+
+
+def test_joint_donor_orders_survive_serialization_and_renumbering():
+    mol = rx.parse_smiles(C3_TACN_CO)
+    stereo = {"default": "free"} | {
+        f"C{a.GetIdx()}": "preserve" for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+    }
+    species = rx.isomers(mol, geometry="OCT", stereo=stereo, screen=False)
+    names = [rx.cxsmiles(one) for one in species]
+
+    assert len(set(names)) == 10
+    assert [rx.cxsmiles(rx.parse_smiles(name)) for name in names] == names
+    assert [[rx.cxsmiles(variant) for variant in _reversed(one)] for one in species] == [[name, name] for name in names]
+
+
+def test_coordination_metadata_keeps_assigned_alkene_relations():
+    cx = (  # tmQMg CIKCUY: COD's two alkene sites share a five-coordinate sphere with a P,P chelate.
+        "CCC[P]1(CCC)CC[P](CCC)(CCC)->[Ir+]<-1234(<-[Cl-])<-[CH]1=[CH]->2CC[CH]->3=[CH]->4CC1 "
+        "|atomProp:3.atomNote.s1:9.atomNote.s2:16.atomNote.SPY:17.atomNote.s0:18.atomNote.s3:"
+        "19.atomNote.s3:22.atomNote.s4:23.atomNote.s4,c:19,25|"
+    )
+
+    cis = rx.parse_smiles(cx)
+    z = Chem.Mol(cis)
+    for bond in z.GetBonds():
+        if bond.GetStereo() == Chem.BondStereo.STEREOCIS:
+            bond.SetStereo(Chem.BondStereo.STEREOZ)
+
+    assert rx.cxsmiles(z) == rx.cxsmiles(cis)
 
 
 def test_species_mol_reads_back_as_its_record_in_atom_order():

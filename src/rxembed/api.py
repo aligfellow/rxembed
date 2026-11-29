@@ -24,7 +24,7 @@ from rxembed.ensemble import FINAL, Coembedded, CoembeddedSet, Ensemble, Ensembl
 from rxembed.geometry.bounds import resolve_sampling
 from rxembed.geometry.constraints import is_index, resolve_core
 from rxembed.geometry.relax import MAX_ITERS, CoEmbedParams
-from rxembed.graph import metal_indices
+from rxembed.graph import haptic_sites, metal_indices
 from rxembed.identity.reading import (
     IsomerRequest,
     coordinate_request,
@@ -102,9 +102,10 @@ def isomers(
     pinning a sphere atom lifts the screens.
 
     `reference` ranks the species against a reaction partner of the same atoms, a SMILES or Mol with its metal
-    arrangement specified, paired as `rx.coembed` pairs endpoints. A metal whose neighbours stay keeps the reference's
-    arrangement (`species.retold_centres`); one whose bonds change takes the polyhedra its kept sites fit best, unless
-    `geometry` names one. Hands and double bonds carry over as `stereo.kept_stereo` reads them. The species come least
+    arrangement specified, paired as `rx.coembed` pairs endpoints. A metal whose neighbours and sites stay keeps the
+    reference's arrangement (`species.retold_centres`); one whose bonds change takes the polyhedra its kept sites fit
+    best, unless `geometry` names one. Point hands and double bonds carry over as `stereo.kept_stereo` reads them;
+    specify atropisomer hands on the source. The species come least
     motion first (`coembed.follow`), each `scores` entry the changing bonds' bound conflict in Å, the sites that move
     and the RMS shift of the shared ones; equal scores are branches the reference leaves open. `center` and
     ``stereo='invert'`` are refused, and so is a reference no species follows.
@@ -129,7 +130,13 @@ def isomers(
             for side in (given, mol)
         ]
         told = retold_centres(reference.mol, mol, reference.centres)
-        held = tuple(centre for centre in told if bonded[0][centre.atom] == bonded[1][centre.atom])
+        held = tuple(
+            centre
+            for centre in told
+            if bonded[0][centre.atom] == bonded[1][centre.atom]
+            and haptic_sites(given, bonded[0][centre.atom] - bonded[0].keys())
+            == haptic_sites(mol, bonded[1][centre.atom] - bonded[1].keys())
+        )
     if observed and not mol.GetNumConformers():
         raise ValueError("observed=True reads a conformer, and this Mol has none")
     if not metal_indices(mol) and any(choice is not None for choice in (geometry, center, coordinate, fix)):

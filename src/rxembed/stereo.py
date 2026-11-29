@@ -773,6 +773,61 @@ def renumber_atoms(mol, order):
     return out
 
 
+def canonical_cx_key(mol, atom_maps):
+    """Return a canonical native CX key with the given atom maps and all assigned stereo retained.
+
+    Read a prepared work graph whose zero bonds carry coordination roles. Native canonical writing needs them as
+    single bonds to count the donor's stereo carriers; the key never leaves this private graph.
+    """
+    graph = Chem.Mol(mol)
+    for bond in graph.GetBonds():
+        if bond.GetBondType() == Chem.BondType.ZERO:
+            bond.SetBondType(Chem.BondType.SINGLE)
+    graph.UpdatePropertyCache(strict=False)
+    for atom, label in atom_maps.items():
+        graph.GetAtomWithIdx(atom).SetAtomMapNum(label)
+    Chem.SetDoubleBondNeighborDirections(graph)
+    params = Chem.SmilesWriteParams()
+    params.cleanStereo = False
+    # The body carries E/Z; redundant CX c/t fields depend on the input reference atoms.
+    flags = Chem.CXSmilesFields.CX_BOND_ATROPISOMER | Chem.CXSmilesFields.CX_ENHANCEDSTEREO
+    axes = _axis_tags(graph)
+    expected = {}
+    if axes:
+        # Native wU/wD fields depend on input atom indices, even in canonical CXSMILES.
+        for atom in graph.GetAtoms():
+            atom.SetIntProp("rxSiteOrigin", atom.GetIdx())
+        core = Chem.MolToCXSmiles(graph, params, flags | Chem.CXSmilesFields.CX_ATOM_PROPS)
+        canonical = Chem.MolFromSmiles(core, sanitize=False)
+        order = [int(atom.GetProp("rxSiteOrigin")) for atom in canonical.GetAtoms()]
+        expected = _axis_tags(renumber_atoms(graph, order))
+        graph = canonical
+        graph.UpdatePropertyCache(strict=False)
+        for atom in graph.GetAtoms():
+            atom.ClearProp("rxSiteOrigin")
+        for pair, tag in expected.items():
+            graph.GetBondBetweenAtoms(*pair).SetStereo(tag)
+        params.canonical = False
+    text = Chem.MolToCXSmiles(graph, params, flags)
+    if axes:
+        read = Chem.MolFromSmiles(text, sanitize=False)
+        if read is None or _axis_tags(read) != expected:
+            raise ValueError(
+                "RDKit cannot preserve assigned ligand-axis stereo in coordination-site identity; "
+                "use stereo='free' only if that requirement may be released"
+            )
+    return text
+
+
+def _axis_tags(mol):
+    """Return each assigned axis's raw tag on the molecule's current atom order."""
+    return {
+        frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())): bond.GetStereo()
+        for bond in mol.GetBonds()
+        if bond.GetStereo() in ATROP_STEREO
+    }
+
+
 def atrop_code(mol, bond):
     """Return RDKit's sequence-rule descriptor for one assigned atropisomer bond."""
     Chem.AssignCIPLabels(mol, bondsToLabel=[bond.GetIdx()])
@@ -847,9 +902,13 @@ def assign_atrop_from_3d(mol, atrop_centers, *, required=True):
     return assigned
 
 
-def _metal_closed_rings(mol, metals):
-    """Return the single-bonded coordination graph and its metal-containing rings."""
+def _metal_closed_rings(mol, metals, faces):
+    """Return the sigma-coordination graph and its metal-containing rings."""
     up = Chem.RWMol(mol)
+    # A haptic contact does not close a covalent ring for native E/Z rules.
+    for metal, face in faces:
+        for donor in face:
+            up.RemoveBond(metal, donor)
     for bond in up.GetBonds():
         if bond.GetBondType() == Chem.BondType.DATIVE:
             bond.SetBondType(Chem.BondType.SINGLE)
@@ -1093,8 +1152,16 @@ class StereoGraph:
         tagged_points -= lewis_only
         potential -= lewis_only
         candidates = tagged_points | potential
+        # Native cleanup can erase a tetrahedral tag even when FindPotentialStereo lists the atom.
+        for idx in candidates:
+            work.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+        Chem.SetHybridization(work)
+        Chem.CleanupChirality(work)
         supported = {
-            idx for idx in candidates if _point_readable_from_3d(work.GetAtomWithIdx(idx), mol.GetAtomWithIdx(idx))
+            idx
+            for idx in candidates
+            if work.GetAtomWithIdx(idx).GetChiralTag() in TETRAHEDRAL_TAGS
+            and _point_readable_from_3d(work.GetAtomWithIdx(idx), mol.GetAtomWithIdx(idx))
         }
         impossible = sorted(tagged_points - supported)
         if impossible:
@@ -1132,20 +1199,20 @@ class StereoGraph:
             encoded_bond_stereo(mol)  # a stale CX E/Z record still refuses when no bond can carry it
             return set()
         faces = [
-            site
+            (metal, site)
             for metal in metals
             for site in haptic_sites(mol, [a.GetIdx() for a in mol.GetAtomWithIdx(metal).GetNeighbors()])
             if len(site) > 1
         ]
         haptic = {
             frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
-            for site in faces
+            for _metal, site in faces
             for bond in doubles
             if bond.GetBeginAtomIdx() in site and bond.GetEndAtomIdx() in site
         }
         # A diene face's central bond, drawn double in its metallacyclopentene form, is the face's s-cis/s-trans class.
-        central = {frozenset(path[1:3]) for site in faces if (path := torsion_path(mol, site)) is not None}
-        closed, metal_rings = _metal_closed_rings(mol, metals)
+        central = {frozenset(path[1:3]) for _metal, site in faces if (path := torsion_path(mol, site)) is not None}
+        closed, metal_rings = _metal_closed_rings(mol, metals, faces)
         ring_stereo = _double_bond_elements(closed, cleanIt=False, flagPossible=True)
         free = ligand_graph(mol, metals)  # the metal-free graph: which double bonds are still cyclic without it?
         Chem.FastFindRings(free)
@@ -1262,14 +1329,20 @@ class StereoGraph:
         }
 
     def label(self, full, work, points, bonds, axes):
-        """Return the `LigandStereo` of the given centres of `work`, first grafting its point tags onto `full`.
+        """Return the `LigandStereo` of the given centres of `work`, grafting accepted point tags onto `full`.
 
         A coordination-locked double bond (`locked`) is left out: its E/Z is the arrangement's, not ligand stereo.
         """
         _graft_point_tags(full, work, points, self.caps)
         ends = ((work.GetBondWithIdx(b).GetBeginAtomIdx(), work.GetBondWithIdx(b).GetEndAtomIdx()) for b in bonds)
         bonds = [b for b, pair in zip(bonds, ends, strict=True) if frozenset(pair) not in self.locked]
-        return _stereo_label(work, points, bonds, axes, self.caps, _point_cip_codes(full, points))
+        stereo = _stereo_label(work, points, bonds, axes, self.caps, _point_cip_codes(full, points))
+        # Native cleanup may reject a candidate; its raw tag must not distinguish coordination sites.
+        for idx in set(points) - stereo.points.keys():
+            atom = full.GetAtomWithIdx(idx)
+            atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+            atom.ClearProp("_CIPCode")
+        return stereo
 
     def centres(self, work):
         """Return the point, E/Z and native atrop centres `work`, a copy of this graph's work graph, defines."""
@@ -1492,8 +1565,8 @@ def stereo_from_3d(mol, exclude=(), *, apply=False):
 
     RDKit's 3D assignment uses three neighbours in bond order, and outside the neighbour tetrahedron those choices can
     disagree, so a point counts only with its centre inside that tetrahedron, as native DG requires. ``apply=True`` also
-    writes what is read as tags, removing invalid point tags; a coordination-locked E/Z is written but left out of the
-    record. `mol` is a Mol with a conformer and `exclude` its metals, or a `StereoGraph`, which carries its own.
+    writes what is read as tags, removing unreported point tags; a coordination-locked E/Z is written but omitted from
+    the record. `mol` is a Mol with a conformer and `exclude` its metals, or a `StereoGraph`, which carries its own.
     """
     graph = StereoGraph.of(mol, exclude)
     mol = graph.mol
@@ -1503,6 +1576,10 @@ def stereo_from_3d(mol, exclude=(), *, apply=False):
     work = _cap_lone_pairs(work, supported_points)
     with tetrahedral_perception():
         Chem.AssignStereochemistryFrom3D(work, confId=work.GetConformer().GetId(), replaceExistingTags=True)
+    # An unsupported raw tag must not distinguish the arms of a neighbouring pseudoasymmetric centre.
+    for atom in work.GetAtoms():
+        if atom.GetIdx() not in supported_points:
+            atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
     invalid = _non_tetrahedral_points(work, supported_points)
     full = Chem.Mol(mol)
     for idx in invalid:
@@ -1518,7 +1595,7 @@ def stereo_from_3d(mol, exclude=(), *, apply=False):
     if apply:
         for idx in set(atom_centers) | invalid:
             mol.GetAtomWithIdx(idx).SetChiralTag(full.GetAtomWithIdx(idx).GetChiralTag())
-            if idx in invalid:
+            if idx not in stereo.points:
                 mol.GetAtomWithIdx(idx).ClearProp("_CIPCode")
         clear_ez(mol)
         graph.apply_bond_stereo(mol, work, bond_centers)

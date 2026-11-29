@@ -20,6 +20,8 @@ from rxembed.metal.polyhedra import POLYHEDRA, VACANT, resolve_geometry
 from rxembed.metal.sphere import LigandFacts
 from tests.geometry_fixtures import placed
 
+C3_TACN_CO = "[Co+3]12(<-[Cl-])(<-[Br-])(<-[I-])<-N3C[C@H](C)N->1C[C@H](C)N->2C[C@@H]3C"
+
 # Each amine N carries one acid and one carboxylate arm, and only one carboxylate binds Pt(II). Cutting the metal
 # leaves a C2-symmetric ligand; the complex has no such symmetry, so its four bound-N hand pairs are distinct.
 ONE_ARM_BOUND_PT = "OC(=O)CN1(CC(=O)[O-]->[Pt+2]12<-[Cl-])CCN->2(CC(=O)O)CC(=O)[O-]"

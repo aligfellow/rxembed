@@ -262,6 +262,21 @@ def test_isomers_tell_bridges_apart_at_a_held_metal():
         assert found.scores[1] > found.scores[0]
 
 
+def test_isomers_reconsider_a_metal_when_its_donors_regroup():
+    dimethyl = "[CH2-:2]([H:6])->[Pt+2:1](<-[CH2-:3][H:7])(<-[PH3:4])<-[PH3:5]"
+    ethylene = "[CH2:2]1=[CH2:3]->[Pt:1]<-1(<-[PH3:4])<-[PH3:5].[H:6][H:7]"
+    for source, product, geometry, sizes in (
+        (dimethyl, ethylene, "square_planar", [1, 1, 2]),
+        (ethylene, dimethyl, "trigonal_planar", [1, 1, 1, 1]),
+    ):
+        reference = rx.isomers(source, geometry=geometry)[0]
+
+        found = rx.isomers(product, reference=reference)
+
+        assert found
+        assert all(sorted(len(site.atoms) for site in rx.identity(mol).centres[0].vertices) == sizes for mol in found)
+
+
 def test_isomers_place_a_gaining_centre_as_the_reference_conformer_shows():
     """A ketone carbon takes the face its hydride sits on in the reference, as the formed alkoxide shows it."""
     ketone = rx.parse_smiles("[CH3:1][C:2](=[O:3])[CH2:4][CH3:5].[H-:6]", remove_hs=False)

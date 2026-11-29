@@ -54,7 +54,7 @@ from rxembed.metal.polyhedra import (
 )
 from rxembed.metal.shape import shape_reading
 from rxembed.metal.slots import SPAN_TOL, chelate_bite_window
-from rxembed.metal.stereo import DonorRole
+from rxembed.metal.stereo import DonorRole, SiteSymmetry
 from rxembed.utils import EZ_RELATION, STRAIGHT, without_atom_maps
 
 _ML_SEED_HALF_WIDTH = 0.05  # Å: numerical room around an M-L seed target, not a prediction interval
@@ -169,7 +169,7 @@ class LigandFacts:
     """Hold the molecule-level data every sphere and candidate compiled from one graph shares.
 
     `graph` is the chemical graph and never changes; its surrogate graph and each fact are computed once, on first
-    use. `memo` holds per-site-pair entries (bite windows, angle rows, reach certificates) for the facts' lifetime.
+    use. `memo` holds site-symmetry owners and per-site-pair geometry entries for the facts' lifetime.
     """
 
     graph: Chem.Mol
@@ -192,6 +192,16 @@ class LigandFacts:
             DonorRole(donor=donor, metal=metal, atomic_num=self.graph.GetAtomWithIdx(metal).GetAtomicNum())
             for donor, metal in self.donor_bonds
         ]
+
+    def symmetry(self, vertices, haptic=None):
+        """Return the operation's shared symmetry owner for these ligand sites."""
+        haptic = haptic or {}
+        sites = tuple(sorted(site for site in vertices if site is not VACANT))
+        signature = tuple((site, tuple(sorted(haptic.get(site, (site,))))) for site in sites)
+        key = ("symmetry", signature)
+        if key not in self.memo:
+            self.memo[key] = SiteSymmetry(self.mol, sites, haptic, self.roles)
+        return self.memo[key]
 
     def centre(self, metal):
         """Return the chemical identity of one metal before its arrangement is selected."""

@@ -121,6 +121,36 @@ def test_enumerate_unassigned_labels_variants_by_their_stereo():
         assert sorted(str(variant.stereo) for variant in variants) == labels, smiles
 
 
+@pytest.mark.parametrize(
+    ("smiles", "count"),
+    [("Cp1c(F)ccc1.N->[Ag+]<-N", 1), ("CP(CC)c1ccccc1.N->[Ag+]<-N", 2)],
+    ids=["aromatic phosphorus", "tetrahedral phosphine"],
+)
+def test_enumeration_skips_points_native_cleanup_cannot_preserve(smiles, count):
+    found = rx.isomers(smiles)
+
+    assert len(found) == count
+    assert [len(rx.isomers(rx.cxsmiles(mol))) for mol in found] == [1] * count
+
+
+def test_enumeration_keeps_no_unreported_point_tags():
+    mol = rx.parse_smiles("[Ni+2]<-[C-]12CCC(CC1)C2")
+    for source in (mol, Chem.RenumberAtoms(mol, list(reversed(range(mol.GetNumAtoms()))))):
+        found = rx.isomers(source, screen=False)
+
+        assert len(found) == 1
+        assert all(atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED for atom in found[0].GetAtoms())
+
+
+def test_enumeration_types_a_raw_mol_before_chirality_cleanup():
+    block = Chem.MolToMolBlock(Chem.MolFromSmiles("F[C@](Cl)(Br)I"))
+    mol = Chem.MolFromMolBlock(block, sanitize=False, removeHs=False)
+    mol.UpdatePropertyCache(strict=False)
+    mol.RemoveAllConformers()
+
+    assert [rx.identity(one).stereo for one in rx.isomers(mol)] == ["C1:S"]
+
+
 def test_stereo_request_lists_the_ligand_stereoisomers_it_keeps():
     """A conformer is reference geometry: it fills open stereo, and 'preserve' and 'invert' keep or mirror it."""
     for source, stereo, labels in (

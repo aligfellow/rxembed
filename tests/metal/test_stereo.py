@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from rdkit import Chem
 
 import rxembed as rx
 from rxembed.metal import stereo
+from rxembed.stereo import renumber_atoms
 from tests.metal_fixtures import BUTADIENE_FE_CO3, ISOPRENE_FE_CO3
 
 
@@ -19,6 +21,93 @@ def test_sites_are_classed_by_graph_symmetry():
     contact.AddBond(0, 6, Chem.BondType.ZERO)  # H0...Cl6
 
     assert [len(rx.isomers(mol, geometry="SPL")) for mol in (aqua, contact.GetMol())] == [3, 3]
+
+
+def test_joint_site_key_preserves_bond_stereo():
+    for left, right in (
+        ("N/C=C/C=C/N", "N/C=C/C=C\\N"),
+        (
+            "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br |wU:7.7|",
+            "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br |wD:7.7|",
+        ),
+        (
+            "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br.C[C@H](O)F |wU:7.7,o1:16|",
+            "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br.C[C@H](O)F |wD:7.7,o1:16|",
+        ),
+    ):
+        keys = []
+        for text in (left, right):
+            mol = rx.parse_smiles(text)
+            sites = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "N"]
+            symmetry = stereo.SiteSymmetry(mol, sites)
+            keys.append(symmetry.key(sites, tuple(range(len(sites)))))
+            reordered = renumber_atoms(mol, list(reversed(range(mol.GetNumAtoms()))))
+            reordered_sites = [mol.GetNumAtoms() - 1 - site for site in sites]
+            reordered_symmetry = stereo.SiteSymmetry(reordered, reordered_sites)
+            assert reordered_symmetry.key(reordered_sites, tuple(range(len(sites)))) == keys[-1], text
+        assert keys[0] != keys[1], left
+
+
+def test_site_permutations_preserve_equivalent_ez_reference_atoms():
+    mol = rx.parse_smiles("Cl/C(C)=N/O.Cl/C(C)=N/O")
+    sites = [atom.GetIdx() for atom in mol.GetAtoms() if atom.GetSymbol() == "N"]
+    bond = next(bond for bond in mol.GetBonds() if bond.GetBondType() == Chem.BondType.DOUBLE)
+    left, right = bond.GetStereoAtoms()
+    other = next(
+        atom.GetIdx()
+        for atom in bond.GetBeginAtom().GetNeighbors()
+        if atom.GetIdx() not in (bond.GetEndAtomIdx(), left)
+    )
+    bond.SetStereoAtoms(other, right)
+    read = {}
+    for name, tag in (("same", Chem.BondStereo.STEREOCIS), ("opposite", Chem.BondStereo.STEREOTRANS)):
+        bond.SetStereo(tag)
+        symmetry = stereo.SiteSymmetry(mol, sites)
+        read[name] = len(list(symmetry.assignments(sites)))
+
+    assert read == {"same": 2, "opposite": 1}
+
+
+def test_joint_site_key_refuses_lost_axis_stereo():
+    mol = rx.parse_smiles("CC1=CC=CC(I)=C1N1C(C)=CC=C1Br |wU:7.7|")
+    rw = Chem.RWMol(mol)
+    metal = rw.AddAtom(Chem.Atom(6))
+    rw.UpdatePropertyCache(strict=False)
+    symmetry = stereo.SiteSymmetry(
+        rw.GetMol(), [7], coordination=[stereo.DonorRole(donor=7, metal=metal, atomic_num=26)]
+    )
+
+    with pytest.raises(ValueError, match=r"assigned ligand-axis stereo.*stereo='free'"):
+        symmetry.key([7], [0])
+
+
+def test_joint_site_key_preserves_imine_cage_automorphisms():
+    ligand = rx.parse_smiles("[B@-]12(C)ON=C(Cl)C(Cl)=NO[B@-](C)(ON=C(Cl)C(Cl)=NO1)ON=C(Cl)C(Cl)=NO2")
+    for bond in ligand.GetBonds():
+        if bond.GetBondType() == Chem.BondType.DOUBLE:
+            left, right = bond.GetBeginAtom(), bond.GetEndAtom()
+            a = max((n for n in left.GetNeighbors() if n.GetIdx() != right.GetIdx()), key=lambda n: n.GetAtomicNum())
+            b = max((n for n in right.GetNeighbors() if n.GetIdx() != left.GetIdx()), key=lambda n: n.GetAtomicNum())
+            bond.SetStereoAtoms(a.GetIdx(), b.GetIdx())
+            bond.SetStereo(Chem.BondStereo.STEREOCIS)
+    bond = next(b for b in ligand.GetBonds() if b.GetBondType() == Chem.BondType.DOUBLE)
+    left, right = bond.GetStereoAtoms()
+    other = next(
+        n.GetIdx() for n in bond.GetEndAtom().GetNeighbors() if n.GetIdx() not in (bond.GetBeginAtomIdx(), right)
+    )
+    bond.SetStereoAtoms(left, other)
+    bond.SetStereo(Chem.BondStereo.STEREOTRANS)  # the same relation against the opposite reference atom
+    sites = [a.GetIdx() for a in ligand.GetAtoms() if a.GetSymbol() == "N"]
+    matches = ligand.GetSubstructMatches(ligand, uniquify=False, useChirality=True)
+    assert len({tuple(match[site] for site in sites) for match in matches}) >= 3
+    rw = Chem.RWMol(ligand)
+    metal = rw.AddAtom(Chem.Atom(6))
+    rw.UpdatePropertyCache(strict=False)
+    roles = [stereo.DonorRole(donor=site, metal=metal, atomic_num=26) for site in sites]
+    symmetry = stereo.SiteSymmetry(rw.GetMol(), sites, coordination=roles)
+
+    keys = {symmetry.key([match[site] for site in sites], tuple(range(len(sites)))) for match in matches}
+    assert len(keys) == 1
 
 
 def test_hand_is_read_where_placed_and_selected_by_glyph():
@@ -150,3 +239,27 @@ def test_eta2_alkene_with_any_stereo_signs_no_face_relation():
     alkene.GetBondBetweenAtoms(1, 2).SetStereo(Chem.BondStereo.STEREOANY)
 
     assert stereo.eta2_signatures(alkene, (1, 2)) == ((), ())
+
+
+@pytest.mark.parametrize(
+    "smiles",
+    [
+        "C[CH-]1[CH-](F)->[Pt+2](<-[Cl-])(<-[Br-])(<-[NH3])<-1",
+        "C[CH]1=[CH](F)->[Pt+2](<-[Cl-])(<-[Br-])(<-[NH3])<-1",
+    ],
+    ids=["single bond", "unspecified alkene"],
+)
+def test_observed_eta2_face_requires_a_defined_ligand_relation(smiles):
+    mol = Chem.AddHs(rx.parse_smiles(smiles))
+    pos = np.zeros((mol.GetNumAtoms(), 3))
+    pos[[0, 1, 2, 3, 4, 11, 12]] = [
+        (-1.2, 0.7, 0.0),
+        (-0.5, 0.0, 0.0),
+        (0.5, 0.0, 0.0),
+        (1.2, 0.7, 0.0),
+        (0.0, 0.0, 1.0),
+        (-1.2, -0.7, 0.0),
+        (1.2, -0.7, 0.0),
+    ]
+
+    assert stereo.face_winding(mol, pos, 4, (1, 2), stereo.donor_classes(mol, (1, 2))) == ""

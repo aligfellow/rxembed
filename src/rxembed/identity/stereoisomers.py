@@ -370,6 +370,13 @@ def enumerate_unassigned(mol, exclude=(), skip_points=(), skip_bonds=frozenset()
     }
     total = 2 ** (len(unassigned) + len(atrop_centers))
     work_species = _rdkit_isomers(work, atom_centers, opts) if unassigned else [work]
+    kept_points = set(atom_centers) | set(graph.centres(graph.work)[0])
+    for variant in work_species:
+        # Enumeration-only pins must not create pseudoasymmetric neighbours during labelling.
+        for idx in set(graph.centres(variant)[0]) - kept_points:
+            atom = variant.GetAtomWithIdx(idx)
+            atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+            atom.ClearProp("_CIPCode")
     work_species = _enumerate_atrop(work_species, atrop_centers, _STEREO_CAP)
     variants, seen = [], set()
     for wv in work_species:
