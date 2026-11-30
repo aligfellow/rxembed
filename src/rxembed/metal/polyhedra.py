@@ -732,8 +732,8 @@ def least_frames(dirs, keys, links, frame_key):
     least = min(forms)
     tied = [q for q, form in zip(frames, forms, strict=True) if form == least]
     graphs = {q: frame_key(q) for q in tied}
-    tied = [q for q in tied if graphs[q] == min(graphs.values())]
-    return [list(q) for q in tied]
+    least_graph = min(graphs.values())
+    return [list(q) for q in tied if graphs[q] == least_graph]
 
 
 _SLOT_NOTE = re.compile(r"^s(\d+)([+\-cPM]?)$")  # a donor's canonical slot and optional haptic face token

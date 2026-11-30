@@ -6,6 +6,7 @@ before they run, and centroid atoms may be added to that surrogate graph.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from functools import cached_property, partial
 from typing import NamedTuple
@@ -177,10 +178,7 @@ class SiteSymmetry:
         self._graph = _symmetry_graph(graph)
         self._graph.RemoveAllConformers()
         self._keys = {}
-        self._links = {
-            frozenset(sites[v] for v in edge): length
-            for edge, length in chelate_links(mol, sites, self._haptic).items()
-        }
+        self._links = _chelate_links(mol, sites, self._haptic)
 
     @cached_property
     def classes(self):
@@ -223,14 +221,12 @@ class SiteSymmetry:
             self._keys[labels] = canonical_cx_key(self._graph, maps)
         return self._keys[labels]
 
-    def frames(self, geometry, vertices, *, labels=None):
+    def frames(self, geometry, vertices, *, labels):
         """Return the canonical frames preserving the complete site graph."""
-        labels = self.labels(vertices) if labels is None else labels
         return least_frames(vertex_dirs(geometry), labels, self.links(vertices), partial(self.key, vertices))
 
-    def form(self, geometry, vertices, *, labels=None):
+    def form(self, geometry, vertices, *, labels):
         """Return the least exact seating form of these vertices."""
-        labels = self.labels(vertices) if labels is None else labels
         frame = self.frames(geometry, vertices, labels=labels)[0]
         return slot_form(frame, labels, self.links(vertices), graph=self.key(vertices, frame))
 
@@ -559,25 +555,20 @@ def face_descriptors(mol, donors, haptic, windings):
     return out
 
 
-def chelate_links(mol, vertices, haptic=None, distances=None):
-    """Return same-ligand vertex pairs labelled by their shortest graph distance."""
-    haptic = haptic or {}
+def _chelate_links(mol, sites, haptic):
+    """Return same-ligand site pairs labelled by their shortest graph distance."""
     frag = frag_map(mol)
-    occupied = [vertex for vertex in range(len(vertices)) if vertices[vertex] is not VACANT]
     pairs = [
         (a, b)
-        for i, a in enumerate(occupied)
-        for b in occupied[i + 1 :]
-        if frag[vertex_atom(haptic, vertices[a])] == frag[vertex_atom(haptic, vertices[b])]
+        for a, b in itertools.combinations(sites, 2)
+        if frag[vertex_atom(haptic, a)] == frag[vertex_atom(haptic, b)]
     ]
     if not pairs:
         return {}
-    distances = Chem.GetDistanceMatrix(ligand_graph(mol)) if distances is None else distances
+    distances = Chem.GetDistanceMatrix(ligand_graph(mol))
     return {
         frozenset((a, b)): min(
-            int(distances[left][right])
-            for left in haptic.get(vertices[a], (vertices[a],))
-            for right in haptic.get(vertices[b], (vertices[b],))
+            int(distances[left][right]) for left in haptic.get(a, (a,)) for right in haptic.get(b, (b,))
         )
         for a, b in pairs
     }

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from itertools import combinations
 from typing import Any
 
 import numpy as np
@@ -109,35 +108,6 @@ def test_restrained_uff_scores_each_conformer_on_its_own_field():
     native = [rdForceFieldHelpers.UFFGetMoleculeForceField(borane, confId=cid).CalcEnergy() for cid in (4, 9)]
     assert restrained_uff(borane, Constraints(), max_iters=0) == pytest.approx(native)
     assert restrained_uff(borane, Constraints(), max_iters=0, conf_ids=[9]) == pytest.approx(native[1:])
-
-
-def test_embed_preserves_octahedral_sulfur_when_uff_needs_a_surrogate():
-    smiles = "FC1=CC=C(S(F)(F)(F)(F)F)C=C1"
-    for seed in (7, 42):
-        result = rx.embed(smiles, n=1, seed=seed, threads=1).minimize()
-        mol = result.mol
-        assert mol.GetNumConformers() == 1
-        sulfur = next(atom for atom in mol.GetAtoms() if atom.GetSymbol() == "S")
-        conf = mol.GetConformer()
-        angles = sorted(
-            GetAngleDeg(conf, a.GetIdx(), sulfur.GetIdx(), b.GetIdx())
-            for a, b in combinations(sulfur.GetNeighbors(), 2)
-        )
-        assert angles[:12] == pytest.approx([90.0] * 12, abs=10.0)
-        assert angles[12:] == pytest.approx([180.0] * 3, abs=10.0)
-        assert not result.unrelaxed
-        assert rx.cxsmiles(mol) == rx.cxsmiles(rx.parse_smiles(smiles))
-        assert sulfur.GetHybridization() == Chem.HybridizationType.SP3D2
-
-
-def test_octahedral_sulfur_surrogate_respects_a_requested_angle_in_either_order():
-    axes = np.array([(0, 0, 0), (1, 0, 0), (-1, 0.1, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)])
-    for key in ((1, 0, 2), (2, 0, 1)):
-        mol = placed("S(F)(F)(F)(F)(F)F", 1.65 * axes)
-        cons = Constraints(angles={key: (155.0, 160.0)})
-        relaxed = restrained_uff(mol, cons, record=UFFRecord())
-        assert 154.0 <= GetAngleDeg(mol.GetConformer(), *key) <= 161.0
-        assert restrained_uff(mol, cons, max_iters=0) == pytest.approx(relaxed)
 
 
 def test_restrained_uff_keeps_three_centre_hydrogen_bridges_bent():

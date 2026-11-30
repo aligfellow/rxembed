@@ -205,18 +205,6 @@ def _tmqmg(size, only):
     return [(i, xyz_dir / f"{i}.xyz", charges[i]) for i in ids], coverage
 
 
-def _positions_mol(positions):
-    """Build a bare Mol whose sole conformer holds the given Cartesian positions, for rdMolAlign."""
-    mol = Chem.RWMol()
-    conf = Chem.Conformer(len(positions))
-    for i, pos in enumerate(positions):
-        mol.AddAtom(Chem.Atom(6))
-        conf.SetAtomPosition(i, [float(v) for v in pos])
-    mol = mol.GetMol()
-    mol.AddConformer(conf)
-    return mol
-
-
 def _flattened(mol):
     """Copy `mol` with formal charges zeroed and every bond set to a plain single bond, so a resonance
     split or a dative/covalent difference cannot fracture a substructure match.
@@ -258,13 +246,9 @@ def core_rmsd(ref, mol):
     matches = mol.GetSubstructMatches(ref, uniquify=False, maxMatches=_MAX_MATCHES + 1)
     if not matches:
         return float("nan")
-    ref_pos, mol_pos = ref.GetConformer().GetPositions(), mol.GetConformer().GetPositions()
-    target = _positions_mol(ref_pos[sites])
-    identity = [[(i, i) for i in range(len(sites))]]
     projections = {tuple(match[i] for i in sites) for match in matches}
-    rmsd = min(
-        rdMolAlign.GetBestRMS(_positions_mol(mol_pos[list(match)]), target, map=identity) for match in projections
-    )
+    atom_maps = [list(zip(projection, sites, strict=True)) for projection in projections]
+    rmsd, _, _ = rdMolAlign.GetBestAlignmentTransform(mol, ref, map=atom_maps)
     return float("nan") if len(matches) > _MAX_MATCHES and rmsd > 0.0 else rmsd
 
 

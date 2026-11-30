@@ -791,31 +791,29 @@ def canonical_cx_key(mol, atom_maps):
     params.cleanStereo = False
     # The body carries E/Z; redundant CX c/t fields depend on the input reference atoms.
     flags = Chem.CXSmilesFields.CX_BOND_ATROPISOMER | Chem.CXSmilesFields.CX_ENHANCEDSTEREO
-    axes = _axis_tags(graph)
-    expected = {}
-    if axes:
-        # Native wU/wD fields depend on input atom indices, even in canonical CXSMILES.
-        for atom in graph.GetAtoms():
-            atom.SetIntProp("rxSiteOrigin", atom.GetIdx())
-        core = Chem.MolToCXSmiles(graph, params, flags | Chem.CXSmilesFields.CX_ATOM_PROPS)
-        canonical = Chem.MolFromSmiles(core, sanitize=False)
-        order = [int(atom.GetProp("rxSiteOrigin")) for atom in canonical.GetAtoms()]
-        expected = _axis_tags(renumber_atoms(graph, order))
-        graph = canonical
-        graph.UpdatePropertyCache(strict=False)
-        for atom in graph.GetAtoms():
-            atom.ClearProp("rxSiteOrigin")
-        for pair, tag in expected.items():
-            graph.GetBondBetweenAtoms(*pair).SetStereo(tag)
-        params.canonical = False
-    text = Chem.MolToCXSmiles(graph, params, flags)
-    if axes:
-        read = Chem.MolFromSmiles(text, sanitize=False)
-        if read is None or _axis_tags(read) != expected:
-            raise ValueError(
-                "RDKit cannot preserve assigned ligand-axis stereo in coordination-site identity; "
-                "use stereo='free' only if that requirement may be released"
-            )
+    if not _axis_tags(graph):
+        return Chem.MolToCXSmiles(graph, params, flags)
+
+    # Native wU/wD fields depend on input atom indices, even in canonical CXSMILES.
+    for atom in graph.GetAtoms():
+        atom.SetIntProp("rxSiteOrigin", atom.GetIdx())
+    core = Chem.MolToCXSmiles(graph, params, flags | Chem.CXSmilesFields.CX_ATOM_PROPS)
+    canonical = Chem.MolFromSmiles(core, sanitize=False)
+    order = [int(atom.GetProp("rxSiteOrigin")) for atom in canonical.GetAtoms()]
+    expected = _axis_tags(renumber_atoms(graph, order))
+    canonical.UpdatePropertyCache(strict=False)
+    for atom in canonical.GetAtoms():
+        atom.ClearProp("rxSiteOrigin")
+    for pair, tag in expected.items():
+        canonical.GetBondBetweenAtoms(*pair).SetStereo(tag)
+    params.canonical = False
+    text = Chem.MolToCXSmiles(canonical, params, flags)
+    read = Chem.MolFromSmiles(text, sanitize=False)
+    if read is None or _axis_tags(read) != expected:
+        raise ValueError(
+            "RDKit cannot preserve assigned ligand-axis stereo in coordination-site identity; "
+            "use stereo='free' only if that requirement may be released"
+        )
     return text
 
 
