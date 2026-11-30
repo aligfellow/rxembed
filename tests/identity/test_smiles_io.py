@@ -14,6 +14,7 @@ from rxembed.identity.reading import read_species
 from rxembed.identity.smiles_io import NATIVE_TAGS, mol_from_species, write_dative
 from rxembed.metal.polyhedra import vertex_dirs
 from rxembed.stereo import LigandStereo, StereoElement, defined_stereo_label
+from rxembed.utils import EZ_RELATION
 from tests.geometry_fixtures import embedded, placed
 from tests.metal_fixtures import (
     BUTADIENE_FE_CO3,
@@ -112,6 +113,37 @@ def test_parse_smiles_keeps_an_eta2_ez_drawn_through_its_metal():
     read = {smiles: str(defined_stereo_label(mol := rx.parse_smiles(smiles), metal_indices(mol))) for smiles in drawn}
 
     assert read == drawn
+
+
+def test_cx_names_keep_unwritable_ez_in_canonical_atom_order():
+    core = "C[C]1(Cl)=[C](C)(Cl)->[Pt+2]<-12(<-[F-])(<-[Br-])<-[C](C)(Cl)=[C]->2(C)Cl"
+    for suffix, mapping in (("", 0), (".Cl/C(C)=C(/Cl)C", 0), (".Cl/C(C)=C(/Cl)C", 999_999_999)):
+        source = rx.parse_smiles(f"{core}{suffix} |c:12,t:2|")
+        next(a for a in source.GetAtoms() if a.GetAtomicNum() == 9).SetAtomMapNum(mapping)
+        written = set()
+        for one in rx.isomers(source, geometry="SPL", screen=False):
+            rebased = Chem.Mol(one)
+            for bond in rebased.GetBonds():
+                if bond.GetStereo() not in EZ_RELATION:
+                    continue
+                left, right = bond.GetStereoAtoms()
+                other = next(
+                    n.GetIdx()
+                    for n in bond.GetBeginAtom().GetNeighbors()
+                    if n.GetIdx() not in (left, bond.GetEndAtomIdx()) and n.GetAtomicNum() != 78
+                )
+                relation = EZ_RELATION[bond.GetStereo()]
+                bond.SetStereoAtoms(other, right)
+                bond.SetStereo(Chem.BondStereo.STEREOTRANS if relation == "cis" else Chem.BondStereo.STEREOCIS)
+            names = [rx.cxsmiles(mol) for original in (one, rebased) for mol in _reversed(original)]
+            assert names == [names[0]] * len(names)
+            back = rx.parse_smiles(names[0])
+            assert rx.cxsmiles(back) == names[0]
+            assert [(a.GetAtomicNum(), a.GetAtomMapNum()) for a in back.GetAtoms() if a.GetAtomMapNum()] == (
+                [(9, mapping)] if mapping else []
+            )
+            written.add(names[0])
+        assert len(written) == 6
 
 
 def test_haptic_contacts_do_not_lock_an_external_alkenes_ez():

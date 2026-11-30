@@ -54,6 +54,7 @@ from rxembed.stereo import (
     bond_stereo_code,
     defined_stereo_label,
     encoded_bond_stereo,
+    label_stereo_key,
 )
 from rxembed.utils import (
     EZ_RELATION,
@@ -348,18 +349,22 @@ class _StereoTargets:
         return order
 
 
-def _rebase_native_stereo(mol, wanted, wanted_bonds, params):
+def _rebase_native_stereo(mol, wanted, wanted_bonds, params, cx_bonds):
     """Write through RDKit's coordinate-bond canonical order, so a tag beside a dative bond keeps its hand.
 
     RDKit's arrow writer ignores outgoing dative bonds when it rebases a point tag; its coordinate-bond CX writer counts
     every carrier. That canonical order is parsed once and arrows written in it, since canonicalising corrected tags
-    again cycles.
+    again cycles. E/Z stored in CX fields participates through temporary atom labels, shared with site keys.
     """
+    atom_maps = {atom.GetIdx(): atom.GetAtomMapNum() for atom in mol.GetAtoms()} if cx_bonds else {}
     for bond in mol.GetBonds():
         if bond.GetBondDir() in (Chem.BondDir.UNKNOWN, Chem.BondDir.EITHERDOUBLE):
             bond.SetBondDir(Chem.BondDir.NONE)
         if bond.GetStereo() == Chem.BondStereo.STEREOANY:
             bond.SetStereo(Chem.BondStereo.STEREONONE)
+    if cx_bonds:
+        ranks = Chem.CanonicalRankAtoms(mol, breakTies=False)
+        label_stereo_key(mol, dict(enumerate(ranks)), cx_bonds)
     params.includeDativeBonds = False
     Chem.MolToSmiles(mol, params)
     order = list(mol.GetPropsAsDict(True, True)["_smilesAtomOutputOrder"])
@@ -368,6 +373,8 @@ def _rebase_native_stereo(mol, wanted, wanted_bonds, params):
         mol, params, Chem.CXSmilesFields.CX_COORDINATE_BONDS | Chem.CXSmilesFields.CX_ZERO_BONDS
     )
     back = parse_smiles(canonical, remove_hs=False)
+    for idx, label in atom_maps.items():
+        back.GetAtomWithIdx(positions[idx]).SetAtomMapNum(label)
     mapped_wanted = {positions[idx]: code for idx, code in wanted.items()}
     for idx, code in wanted.items():
         if code not in POINT_TAGS:
@@ -381,7 +388,7 @@ def _rebase_native_stereo(mol, wanted, wanted_bonds, params):
     return smi, [order[idx] for idx in rebased_order], rebased_bonds
 
 
-def _write_native_stereo(mol, wanted, wanted_bonds, *, rebase=True):
+def _write_native_stereo(mol, wanted, wanted_bonds, *, rebase=True, cx_bonds=None):
     """Return ``(smiles, written atom order, bond positions)``, keeping only stereo proved on the ligand graph.
 
     RDKit's writer can rebase a tag, so each trial is parsed back and its wrong centres and bonds flipped for the next.
@@ -391,10 +398,13 @@ def _write_native_stereo(mol, wanted, wanted_bonds, *, rebase=True):
     params = Chem.SmilesWriteParams()
     params.cleanStereo = False  # every retained tag was proved upstream; RDKit otherwise deletes chiral amines
     params.canonical = rebase
-    if rebase and any(
-        bond.GetBondType() == Chem.BondType.DATIVE and bond.GetBeginAtomIdx() in wanted for bond in mol.GetBonds()
+    if rebase and (
+        cx_bonds
+        or any(
+            bond.GetBondType() == Chem.BondType.DATIVE and bond.GetBeginAtomIdx() in wanted for bond in mol.GetBonds()
+        )
     ):
-        return _rebase_native_stereo(mol, wanted, wanted_bonds, params)
+        return _rebase_native_stereo(mol, wanted, wanted_bonds, params, cx_bonds)
     targets = _StereoTargets.of(mol, wanted, wanted_bonds)
     candidate = Chem.Mol(mol)
     for _ in range(max(3, len(wanted) + len(wanted_bonds) + 2)):
@@ -644,9 +654,10 @@ def write_dative(mol, stereo):
         frozenset(reduced[idx] for idx in pair): code for pair, code in wanted_bonds.items() if pair <= reduced.keys()
     }
     unwritable = {pair for pair in wanted_bonds if not _writable_ez(out, pair)}
+    cx_bonds = {pair: wanted_bonds[pair] for pair in unwritable}
     _clear_bond_stereo(out, unwritable)
     wanted_bonds = {pair: code for pair, code in wanted_bonds.items() if pair not in unwritable}
-    smi, written, bonds = _write_native_stereo(out, wanted, wanted_bonds)
+    smi, written, bonds = _write_native_stereo(out, wanted, wanted_bonds, cx_bonds=cx_bonds)
     _check_round_trip(out, smi, written, expected)
     return (
         smi,

@@ -774,6 +774,23 @@ def renumber_atoms(mol, order):
     return out
 
 
+def label_stereo_key(mol, atom_maps, bonds):
+    """Label a private work graph with atom maps and E/Z omitted by native writing."""
+    ez_labels = {}
+    for pair, code in bonds.items():
+        if code not in {"E", "Z"}:
+            raise ValueError(
+                "RDKit cannot rank assigned double-bond stereo for canonical writing; "
+                "check the ligand's bond orders and stereo references"
+            )
+        ez_labels.update(dict.fromkeys(pair, 1 if code == "E" else 2))
+    clear_ez(mol, bonds.keys())
+    for atom in mol.GetAtoms():
+        label = atom_maps.get(atom.GetIdx(), 0)
+        # Pack omitted E/Z beside the atom label: 3 * label + (0 unset, 1 E, 2 Z).
+        atom.SetAtomMapNum(3 * label + ez_labels.get(atom.GetIdx(), 0) if ez_labels else label)
+
+
 def canonical_cx_key(mol, atom_maps):
     """Return a canonical native CX key with the given atom maps and all assigned stereo retained.
 
@@ -791,26 +808,18 @@ def canonical_cx_key(mol, atom_maps):
         if bond.GetStereo() in EZ_RELATION
         and any(atom.GetDegree() > _SMILES_MAX_EZ_DEGREE for atom in (bond.GetBeginAtom(), bond.GetEndAtom()))
     ]
-    ez_labels = {}
+    bonds = {}
     if unwritten:
         ranking = Chem.Mol(without_zero_bonds(mol))
-        bonds = [ranking.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in unwritten]
-        for bond in bonds:
+        selected = [ranking.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in unwritten]
+        for bond in selected:
             bond.ClearProp("_CIPCode")
-        Chem.AssignCIPLabels(ranking, bondsToLabel=[bond.GetIdx() for bond in bonds])
-        for bond in bonds:
-            code = bond.GetPropsAsDict().get("_CIPCode")
-            if code not in {"E", "Z"}:
-                raise ValueError(
-                    "RDKit cannot rank assigned double-bond stereo in coordination-site identity; "
-                    "check the ligand's bond orders and stereo references"
-                )
-            ez_labels.update(dict.fromkeys((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()), 1 if code == "E" else 2))
-        clear_ez(graph, {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in unwritten})
-    for atom in graph.GetAtoms():
-        label = atom_maps.get(atom.GetIdx(), 0)
-        # Pack omitted E/Z beside the slot: 3 * slot + (0 unset, 1 E, 2 Z) on the same graph.
-        atom.SetAtomMapNum(3 * label + ez_labels.get(atom.GetIdx(), 0) if ez_labels else label)
+        Chem.AssignCIPLabels(ranking, bondsToLabel=[bond.GetIdx() for bond in selected])
+        bonds = {
+            frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())): bond.GetPropsAsDict().get("_CIPCode")
+            for bond in selected
+        }
+    label_stereo_key(graph, atom_maps, bonds)
     Chem.SetDoubleBondNeighborDirections(graph)
     params = Chem.SmilesWriteParams()
     params.cleanStereo = False
