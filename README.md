@@ -149,12 +149,13 @@ bound = rx.embed(rx.isomers("N->[Pt](Cl)Cl.CC(C)=O", geometry="SPL", coordinate=
 
 `reference=` gives a product the arrangement and stereo its reactant leads to, without embedding, for a graph edit
 such as a ligand binding or leaving or a proton moving. The reactant specifies its metal arrangement and pairs with
-the product as `rx.coembed` pairs endpoints, by atom maps or else the overlay keeping most bonds. A metal whose bonds
-stay keeps its arrangement and faces; one whose bonds change takes the polyhedra its kept ligands fit best, so H2
-adding to a square plane gives an octahedron. Stereo the reaction leaves untouched keeps the reactant's, a pyramidal
-centre such as P keeps its hand when it trades its lone pair for a bond or a bond for one, and a centre with no hand
-that only gains bonds takes the hand the reactant's conformer shows, when it has one. The species come least motion
-first; equal `.scores` are branches the reactant leaves open:
+the product as `rx.coembed` pairs endpoints, by atom maps or else the overlay keeping most bonds. A metal whose
+neighbours and coordination sites stay keeps its arrangement and faces; otherwise it takes the polyhedra its kept
+sites fit best, so H2 adding to a square plane gives an octahedron. The reference fills unset point hands and E/Z
+where their local connectivity permits it; specify atropisomer hands on the product. A pyramidal centre such as P
+keeps its hand when it trades its lone pair for a bond or a bond for one. A centre with no hand that only gains bonds
+takes the hand the reactant's conformer shows, when it has one. The species come least motion first; equal `.scores`
+are branches the reactant leaves open:
 
 ```python
 reactant = rx.isomers("[NH2]1CC[NH-]->[Mn+]<-1(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+].[H][H]", geometry="SPY")[0]
@@ -200,6 +201,19 @@ that slid into another shape is rejected. Each conformer's `check()` report give
 cid = trans_confs.ids[0]
 print(trans_confs.check()[cid].shape)  # e.g. Pd4 SPL 0.070 (next SEE 0.322)
 ```
+
+`rx.metal_shapes(mol, conf_id=-1)` returns dimensionless shape fits by input metal atom index. Each entry gives
+the best residual and runner-up when available, plus a status. An unreadable sphere gives `None`; no donor spheres
+gives `{}`.
+
+```python
+for metal, fit in rx.metal_shapes(trans_confs.mol, cid).items():
+    if fit is not None:
+        print(metal, fit["residuals"], fit["status"])
+```
+
+The statuses are `clear`, `borderline`, `distorted`, and `approximate`. A `borderline` fit can explain different
+CX shape labels on similar donor spheres. Seating and stereo determine the species identity.
 
 `rx.ligands(mol)` splits a complex into ligands.
 
@@ -312,8 +326,10 @@ walk.dump_trajectory("cleanup.xyz")
 
 `n`, `seed` and `threads` go to `rx.embed`; everything else about seeding is one `rx.EmbedParams`. The default
 model is RDKit's `KDG()` with bounded all-in-one refinement; seeds still missing come from random starts, refined
-first by the legacy implementation and then by all-in-one. Pass another model as `native` to keep its own search
-settings:
+first by the legacy implementation and then by all-in-one. With this automatic model, `knowledge=None` allows a
+retry if no seeds are found, with bounds taking precedence over incompatible native collinearity. `knowledge=True`
+retains that native geometry and `knowledge=False` disables basic geometry terms. Pass another model as `native`
+to keep its own search settings:
 
 ```python
 from rdkit.Chem import rdDistGeom

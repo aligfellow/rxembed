@@ -218,9 +218,9 @@ def engine_graph(mol):
 
 
 def seed_graph(chemical, working, carried):
-    """Build the DG graph that carries donor stereo: the working conformers with only the `carried` metal bonds.
+    """Build the DG graph carrying donor geometry and stereo, with only the `carried` metal bonds.
 
-    The real metals and those bonds let RDKit read donor chirality and terminal linearity.
+    Keep the working conformers; real metal neighbours let RDKit read donors with their coordination intact.
     """
     rw = Chem.RWMol(chemical)
     for donor, metal in donor_bonds(chemical):

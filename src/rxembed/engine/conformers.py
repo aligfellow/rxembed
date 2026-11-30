@@ -407,6 +407,8 @@ class Conformers:
                 return rejected
             previous_signature = signature
             batch._remove(reasons)
+            if self.cons.is_constrained:
+                batch._rescore_restrained(stiffness)
             _log_replacement_round(operation, batch_index, len(batch.ids), count)
             scores = {
                 cid: energy

@@ -40,6 +40,25 @@ def _twisted_amide():
     return amide
 
 
+def test_ring_planarity_allows_existing_pyramidal_sigma_centres():
+    for smiles, judged in (
+        ("Cp1p(C)p(C)p(C)p1C", False),
+        ("Cp1cccc1", False),
+        ("[pH]1cccc1", False),
+        ("c1ccsc1", True),
+        ("c1cc[nH]c1", True),
+        ("c1ccccc1", True),
+    ):
+        mol = rx.parse_smiles(smiles)
+        ring = list(Chem.GetSymmSSSR(mol)[0])
+        angles = np.arange(len(ring)) * 2 * np.pi / len(ring)
+        pos = np.zeros((mol.GetNumAtoms(), 3))
+        pos[ring, :2] = 1.7 * np.column_stack((np.cos(angles), np.sin(angles)))
+        pos[ring[0], 2] = 1.0
+
+        assert any(v.detail == "aromatic ring puckered" for v in geom.planarity(mol, pos)) == judged, smiles
+
+
 def test_check_reports_each_defect_on_its_minimal_break():
     """Each row breaks one physical rule, and the report names that rule alone."""
     nan, core_moved = Chem.Mol(ETHANOL), Chem.Mol(ETHANOL)

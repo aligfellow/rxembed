@@ -23,9 +23,10 @@ them. The species stays authoritative while coordinates are searched and relaxed
 
 `rx.isomers` stops after step 2, `rx.minimize` skips step 5, and `rx.coembed` runs steps 3 to 7 on both endpoints of
 a reaction (`engine/coembed`). With `reference=`, `rx.isomers` ranks its species against a reaction partner by the
-co-embed's least motion (`engine/coembed.follow`), holding each metal whose bonds stay and carrying hands and faces
-over on the shared atom order (`stereo.kept_stereo`, `identity/species.retold_centres`). Each species or contact mode
-is built on its own, and a collection keeps the failures in `.errors`.
+co-embed's least motion (`engine/coembed.follow`), holding each metal whose bonds and coordination sites stay.
+`stereo.kept_stereo` fills eligible point and double-bond stereo; `identity/species.retold_centres` maps metal
+arrangements on the shared atom order. Each species or contact mode is built on its own, and a collection keeps
+the failures in `.errors`.
 
 The surrogate graph and the other derived views (stripped ligands, stereo caps) feed the numerical models and never
 become a second identity. Construction holds what the species specifies; reading a result describes its coordinates
@@ -78,6 +79,11 @@ supplied endpoint in its frame and builds the other there. rxts owns reaction ma
 The foundations `graph`, `stereo` and `utils` sit flat at the top. Each folder imports only them and the folders
 before it: `geometry`, `metal`, `identity` and `engine` form the core (NumPy and RDKit), `perception` adds xyzgraph and
 NetworkX, `workflow` the optional extras, and `api` and `ensemble` compose them.
+
+`metal/sphere.LigandFacts` caches `metal/stereo.SiteSymmetry` for each ligand-site set. Enumeration, canonical
+naming, handedness and coembedding use its graph comparison. `metal/polyhedra` supplies template rotations, and
+the foundation `stereo` encodes native CX stereo. `metal/orientation` supplies donor typing to seeding and geometry
+checks.
 
 ## Open gaps
 

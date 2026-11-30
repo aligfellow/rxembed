@@ -27,7 +27,7 @@ from rxembed.metal.distances import ionic_contacts
 from rxembed.metal.orientation import stripped_hybridisation
 from rxembed.metal.sphere import LigandFacts, compile_constraints
 from rxembed.metal.stereo import face_orientations
-from rxembed.utils import TETRAHEDRAL_TAGS, mirror_tag, tetrahedral_perception, with_conformers
+from rxembed.utils import CARBON_Z, SP2_DEGREE, TETRAHEDRAL_TAGS, mirror_tag, tetrahedral_perception, with_conformers
 
 logger = logging.getLogger(__name__)  # under the "rxembed" tree `set_verbose` configures
 
@@ -102,18 +102,34 @@ class Seeds:
         raise EmbeddingError(f"{str(species) or 'embed'}: {reason}")
 
 
-def _terminal_sp_bonds(mol, species):
-    """Return the metal bonds of terminal sp donors, which ETKDG holds linear only across bonds it sees."""
-    sites = Counter(donor for donor, _metal in donor_bonds(species.mol))
-    terminal = [
+def _geometry_donor_bonds(mol, species):
+    """Return native carriers for linear donors and four-coordinate sigma carbanions.
+
+    A terminal sp donor needs its metal bond for native linearity. A three-neighbour carbanion typed sp2 after
+    stripping needs its fourth carrier back, or native geometry knowledge flattens it. Haptic and bridging donors
+    keep their own geometry model.
+    """
+    edges = donor_bonds(species.mol)
+    sites = Counter(donor for donor, _metal in edges)
+    eligible = [
         (donor, metal)
-        for donor, metal in donor_bonds(species.mol)
-        if sites[donor] == 1
-        and ligand_degree(atom := mol.GetAtomWithIdx(donor)) == 1
-        and not any(nb.GetIdx() in sites for nb in atom.GetNeighbors())
+        for donor, metal in edges
+        if sites[donor] == 1 and not any(nb.GetIdx() in sites for nb in mol.GetAtomWithIdx(donor).GetNeighbors())
     ]
+    terminal = {donor for donor, _metal in eligible if ligand_degree(mol.GetAtomWithIdx(donor)) == 1}
     hyb = stripped_hybridisation(mol) if terminal else {}
-    return [(donor, metal) for donor, metal in terminal if hyb.get(donor) == Chem.HybridizationType.SP]
+    carried = []
+    for donor, metal in eligible:
+        atom = mol.GetAtomWithIdx(donor)
+        if (donor in terminal and hyb.get(donor) == Chem.HybridizationType.SP) or (
+            atom.GetAtomicNum() == CARBON_Z
+            and atom.GetFormalCharge() < 0
+            and ligand_degree(atom) == SP2_DEGREE
+            and atom.GetTotalValence() == SP2_DEGREE
+            and atom.GetHybridization() == Chem.HybridizationType.SP2
+        ):
+            carried.append((donor, metal))
+    return carried
 
 
 def seed_conformers(mol, cons, species, n, sampling, graft_ref=None):
@@ -145,7 +161,7 @@ def seed_conformers(mol, cons, species, n, sampling, graft_ref=None):
         own = mol.GetConformer().GetPositions()
         graft = {i: graft.get(i, own[i]) for i in cons.frozen}
     stereo_bonds = stereo_donor_bonds(mol, species)
-    if carried := [*stereo_bonds, *_terminal_sp_bonds(mol, species)]:
+    if carried := [*stereo_bonds, *_geometry_donor_bonds(mol, species)]:
         mol = seed_graph(species.mol, mol, carried)
         for donor, _metal in stereo_bonds:
             mol.GetAtomWithIdx(donor).SetChiralTag(specification.mol.GetAtomWithIdx(donor).GetChiralTag())

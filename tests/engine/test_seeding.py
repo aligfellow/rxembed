@@ -228,6 +228,17 @@ def test_seed_conformers_hold_terminal_carbonyls_straight():
     assert min(GetAngleDeg(conf, 2, carbon, oxygen) for oxygen, carbon in carbonyls) >= 178.0
 
 
+def test_seed_conformers_keep_a_sigma_carbanion_pyramidal():
+    source = rx.isomers("[Cl-]->[Pd+2](<-[Cl-])(<-N)<-[C-](c1ccccc1)(c1ccccc1)c1ccccc1", geometry="SPL")[0]
+    carbon = next(atom.GetIdx() for atom in source.GetAtoms() if atom.GetSymbol() == "C" and atom.GetFormalCharge() < 0)
+    conformers = seeds(source, 1, seed=42)
+    pos = conformers.mol.GetConformer(conformers.ids[0]).GetPositions()
+    carriers = pos[[atom.GetIdx() for atom in source.GetAtomWithIdx(carbon).GetNeighbors()]]
+    weights = np.linalg.solve((carriers[:3] - carriers[3]).T, pos[carbon] - carriers[3])
+
+    assert min(*weights, 1 - weights.sum()) > 0.05
+
+
 def _pinned(frame, atoms):
     """Return a coordinate fix of `atoms` at their places on conformer 0 of `frame`."""
     return {atom: tuple(frame.GetConformer().GetPositions()[atom]) for atom in atoms}

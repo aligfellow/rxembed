@@ -196,6 +196,22 @@ def test_replacement_adopts_the_lowest_settled_finite_scores(monkeypatch):
     assert (owner.energies[20], owner.energies[27], owner.unrelaxed) == (1.0, -77.0, [23])
 
 
+def test_constrained_replacement_adopts_the_lowest_settled_finite_score(monkeypatch):
+    energies = {0: -100.0, 1: 5.0, 2: 1.0, 3: 3.0, 4: -1000.0, 5: np.nan, 6: -np.inf, 7: np.nan}
+    invalid = Failure("physical_geometry", "invalid lowest energy")
+    owner, drawn = _helium_pairs(
+        monkeypatch,
+        {2: 120.0},
+        lambda x: invalid if x < 1.0 or x > 100 else None,
+        energies=energies,
+        cons=Constraints(distances={(0, 1): (3.0, 3.0)}),
+    )
+
+    owner.minimize(max_iters=1)
+
+    assert (len(drawn), owner.ids, _x(owner, 2), owner.energies[2], owner.unrelaxed) == (1, [2], 2.5, 1.0, [])
+
+
 def test_replacement_stops_on_a_repeat_or_crossed_seating(monkeypatch):
     """A torn bond twice has no third batch to tear it otherwise; a relax onto another shape whose seed crosses its
     seating is another arrangement after one batch. Nothing replaces the failed pair either way.

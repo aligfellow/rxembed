@@ -20,9 +20,11 @@ import rxembed as rx
 from rxembed.identity.reading import Specification, named_species, observed_labels, read_species
 from rxembed.identity.smiles_io import mol_from_species
 from rxembed.identity.species import Species
+from rxembed.metal.polyhedra import vertex_dirs
 from rxembed.utils import mirror_tag
 from tests.geometry_fixtures import embedded, placed
 from tests.metal_fixtures import (
+    C3_TACN_CO,
     FERROCENE_TWO_FACES,
     ISOPRENE_FE_CO3,
     PT2CL4_AMMINES,
@@ -515,6 +517,28 @@ def test_pins_seat_a_drawing_whose_equivalent_ammines_they_trade():
     assert _trans_chloride(out.mol, out.ids[0]) == _trans_chloride(swapped) != _trans_chloride(cis)
 
 
+def test_pins_preserve_joint_ligand_symmetry():
+    mol = rx.parse_smiles(C3_TACN_CO)
+    stereo = {"default": "free"} | {
+        f"C{a.GetIdx()}": "preserve" for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+    }
+    source = rx.isomers(mol, geometry="OCT", stereo=stereo, screen=False)[0]
+    centre = rx.identity(source).centres[0]
+    positions = {
+        site.atoms[0]: tuple(2 * x for x in direction)
+        for site, direction in zip(centre.vertices, vertex_dirs(centre.geometry), strict=True)
+    }
+    donors = [atom for atom in positions if source.GetAtomWithIdx(atom).GetSymbol() == "N"]
+    for order, permitted in (((1, 2, 0), True), ((1, 0, 2), False)):
+        pins = {centre.atom: (0.0, 0.0, 0.0)} | positions
+        pins.update({donor: positions[donors[k]] for donor, k in zip(donors, order, strict=True)})
+        if permitted:
+            assert len(rx.isomers(source, fix=pins, stereo=stereo, screen=False)) == 1
+        else:
+            with pytest.raises(ValueError, match="pins coordination-sphere atoms"):
+                rx.isomers(source, fix=pins, stereo=stereo, screen=False)
+
+
 def test_isomers_and_embed_take_one_stereo_request_alike():
     """'invert' mirrors every hand, a metal's included, and keeps E/Z, which {'ez': 'invert'} flips."""
     alcohol = embedded("C[C@H](N)O")
@@ -579,6 +603,51 @@ def test_accepted_conformer_writes_the_name_in_its_notes_frame():
 
     assert rx.cxsmiles(noted) == rx.cxsmiles(_without_conformers(noted))
     assert ".TBP:" in rx.cxsmiles(sphere)  # without notes the conformer reads its best fit
+
+
+def test_metal_shapes_reads_a_borderline_sphere_independently_of_notes():
+    """The same sites and coordinates give the same two fits even when the accepted CX shape is SPY."""
+    iso, sphere = _cadmium_near_tie()
+    noted = mol_from_species(iso)
+    noted.AddConformer(Chem.Conformer(sphere.GetConformer()), assignId=True)
+    metal = iso.centres[0].atom
+
+    readings = rx.metal_shapes(noted)
+
+    assert readings == rx.metal_shapes(sphere)
+    fit = readings[metal]
+    assert fit is not None
+    assert fit["status"] == "borderline"
+    assert list(fit["residuals"]) == ["TBP", "SPY"]
+    assert fit["residuals"]["TBP"] < fit["residuals"]["SPY"]
+
+
+def test_metal_shapes_reads_the_selected_conformer():
+    """A donor at the metal has no direction in the selected conformer."""
+    iso, sphere = _cadmium_near_tie()
+    centre = iso.centres[0]
+    collapsed = Chem.Conformer(sphere.GetConformer())
+    collapsed.SetAtomPosition(centre.vertices[0].atoms[0], collapsed.GetAtomPosition(centre.atom))
+    cid = sphere.AddConformer(collapsed, assignId=True)
+
+    assert rx.metal_shapes(sphere)[centre.atom] is not None
+    assert rx.metal_shapes(sphere, cid) == {centre.atom: None}
+
+
+def test_metal_shapes_requires_an_integer_conformer_id():
+    sphere = placed("C", [(0, 0, 0)])
+    for invalid in (0.8, "0", True):
+        with pytest.raises(TypeError, match="conf_id must be an integer"):
+            rx.metal_shapes(sphere, invalid)
+
+
+def test_metal_shapes_reads_haptic_faces_as_sites():
+    """The four diene carbons fill one vertex opposite the three carbonyl sites."""
+    mol = _embedded(ISOPRENE_FE_CO3)
+    (fit,) = rx.metal_shapes(mol).values()
+
+    assert fit is not None
+    assert next(iter(fit["residuals"])) == "TET"
 
 
 def test_specification_cites_each_centres_shape_on_its_conformer():

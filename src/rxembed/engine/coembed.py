@@ -31,7 +31,6 @@ from rxembed.metal.centres import donor_bonds
 from rxembed.metal.distances import bond_floors
 from rxembed.metal.polyhedra import VACANT, vertex_dirs
 from rxembed.metal.sphere import LigandFacts
-from rxembed.metal.stereo import chelate_links, equivalent_site_assignments, site_classes
 from rxembed.stereo import apply_point_stereo, stereo_from_3d
 from rxembed.utils import TETRAHEDRAL_TAGS, atom_label, dihedral_angle, with_conformers
 
@@ -574,10 +573,9 @@ def least_motion(left, right):
 def _labellings(species):
     """Return the centres of `species` and of each relabelling that keeps its stereoisomer; coordinates bind it.
 
-    At each centre a relabelling moves the atoms of sites between slots of equal class and chelate links
-    (`equivalent_site_assignments`), each slot keeping its face winding, as the canonical notes do
-    (`smiles_io.arrangement_notes`). Where a ligand binds two centres, a relabelling that moves its sites can change how
-    they stand and name another species (`distinct`); one that moves only other ligands' sites cannot.
+    Each centre's symmetry owner permits only relabellings preserving the complete ligand-site graph; each slot keeps
+    its face winding, as the canonical notes do (`smiles_io.arrangement_notes`). Where a ligand binds two centres, a
+    relabelling that moves its sites can name another species (`distinct`); moving only other ligands' sites cannot.
     """
     if species.mol.GetNumConformers():
         return [species.centres]
@@ -586,8 +584,7 @@ def _labellings(species):
     per_state = []
     for state in species.centres:
         vertices, haptic, _winding, _donors = species.sites[state.atom]
-        found = site_classes(graph, vertices, haptic, facts.roles)
-        classes = [None if site is VACANT else found[site] for site in vertices]
+        symmetry = facts.symmetry(vertices, haptic)
         per_state.append(
             [
                 state._replace(
@@ -596,7 +593,7 @@ def _labellings(species):
                         for slot, site in enumerate(state.vertices)
                     )
                 )
-                for assignment in equivalent_site_assignments(classes, chelate_links(graph, vertices, haptic))
+                for assignment in symmetry.assignments(vertices)
             ]
         )
     owner = frag_map(graph)

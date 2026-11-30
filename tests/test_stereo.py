@@ -368,12 +368,15 @@ def test_stereo_from_3d_with_apply_writes_what_it_reads():
     """An invalid point tag is cleared, an axis tagged the other hand is retagged as measured, and a coordination-locked
     E/Z is written on the Mol but left out of the record."""
     nickel = _bare(_geometry(NI_CHELATE_IMINE))
+    cage = embedded("[Ni+2]<-[C-]12CCC(CC1)C2")
+    cage.GetAtomWithIdx(4).SetProp("_CIPCode", "R")
     imine_axis = embedded(IMINE_AXIS)
     axis = imine_axis.GetBondBetweenAtoms(8, 9)
     axis.SetStereo(stereo.ATROP_STEREO[1 - stereo.ATROP_STEREO.index(axis.GetStereo())])  # the other hand
     for name, mol, written in (
         ("difluoroethene", _bare(embedded("F/C=C/F")), [(1, 2)]),
         ("butanol", _bare(embedded("C[C@H](O)CC")), []),
+        ("bound symmetric cage", cage, []),
         ("C outside tetrahedron", placed(CFCLBRI, [(2, 2, 2), *TETRAHEDRON]), []),
         ("axis tagged otherwise", imine_axis, [(1, 2)]),
         ("axis mirrored", mirrored(embedded(IMINE_AXIS)), [(1, 2)]),
@@ -383,6 +386,16 @@ def test_stereo_from_3d_with_apply_writes_what_it_reads():
         read = stereo.stereo_from_3d(mol, metals, apply=True)
 
         assert stereo.defined_stereo_label(mol, metals) == read, name
+        assert {
+            atom.GetIdx()
+            for atom in mol.GetAtoms()
+            if atom.GetIdx() not in metals and atom.GetChiralTag() in TETRAHEDRAL_TAGS
+        } == read.points.keys(), name
+        assert not any(
+            atom.HasProp("_CIPCode")
+            for atom in mol.GetAtoms()
+            if atom.GetIdx() not in metals and atom.GetIdx() not in read.points
+        ), name
         assert all(mol.GetBondBetweenAtoms(*pair).GetStereo() != Chem.BondStereo.STEREONONE for pair in written), name
 
 

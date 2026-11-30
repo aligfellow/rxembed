@@ -11,11 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import permutations
+from typing import Literal, TypedDict
 
 import numpy as np
 from rdkit import Chem
 
-from rxembed.geometry.constraints import Resolved, resolve_atom, resolve_core, substruct_matches
+from rxembed.geometry.constraints import Resolved, is_index, resolve_atom, resolve_core, substruct_matches
 from rxembed.graph import bound_metals, metal_indices
 from rxembed.identity.arrangements import enumerate_isomers
 from rxembed.identity.smiles_io import (
@@ -65,7 +66,7 @@ from rxembed.metal.centres import (
     materialized_states,
     symmetric_metals,
 )
-from rxembed.metal.polyhedra import POLYHEDRA, VACANT, mirror_seating, resolve_geometry, vertex_dirs
+from rxembed.metal.polyhedra import POLYHEDRA, VACANT, mirror_seating, record, resolve_geometry, vertex_dirs
 from rxembed.metal.shape import classify_geometry, site_rays
 from rxembed.metal.slots import order_label
 from rxembed.metal.sphere import LigandFacts
@@ -82,7 +83,7 @@ from rxembed.stereo import (
     stereo_symmetry,
     without_stale_point_tags,
 )
-from rxembed.utils import atom_label, require_mol, with_conformers, without_atom_maps
+from rxembed.utils import atom_label, require_mol, with_conformers, without_atom_maps, without_zero_bonds
 
 _KEEP_ALL = StereoRequest.parse({"default": "preserve", "locked": "preserve"})  # a conformer fills the rest
 
@@ -423,6 +424,49 @@ def cxsmiles(mol):
     reading = described(mol)
     symmetric = reading.metal_classes if reading.species.centres else ()
     return write_cxsmiles(reading.stereo_mol, reading.species, symmetric)
+
+
+class CoordinationShape(TypedDict):
+    """Describe a metal sphere with dimensionless fit residuals and a status."""
+
+    residuals: dict[str, float]
+    status: Literal["clear", "borderline", "distorted", "approximate"]
+
+
+def metal_shapes(mol, conf_id=-1) -> dict[int, CoordinationShape | None]:
+    """Read one conformer's coordination shapes by input metal atom index.
+
+    The drawn metal-donor bonds define each sphere, with a haptic face counted as one site. Rank the occupied sites
+    from the coordinates alone. An unreadable sphere or a missing template gives None, and no bound metals gives {}.
+    A graph with donor spheres must satisfy rxembed's donor model, which rejects direct metal-metal bonds.
+    """
+    require_mol(mol, "rx.metal_shapes", geometry=True)
+    if not is_index(conf_id):
+        raise TypeError("conf_id must be an integer conformer ID; use -1 for the first conformer")
+    one = without_zero_bonds(Chem.Mol(mol, False, mol.GetConformer(int(conf_id)).GetId()))
+    if not (metals := bound_metals(one)):
+        return {}
+    facts = LigandFacts(chemical_graph(canonical_metal_graph(one)))
+    readings: dict[int, CoordinationShape | None] = {}
+    for metal in metals:
+        sphere = collapse_haptic(facts.mol, [donor for donor, centre in facts.donor_bonds if centre == metal])
+        best = classify_geometry(sphere.mol, metal, sphere.sites, sphere.haptic)
+        if best is None:
+            readings[metal] = None
+            continue
+        reading = best.reading
+        assert reading.residual is not None
+        residuals = {record(best.name).code: reading.residual}
+        if reading.next_name is not None and reading.next_residual is not None:
+            residuals[record(reading.next_name).code] = reading.next_residual
+        if not reading.exact:
+            status = "approximate"
+        elif not reading.accepted:
+            status = "distorted"
+        else:
+            status = "borderline" if best.tied else "clear"
+        readings[metal] = CoordinationShape(residuals=residuals, status=status)
+    return readings
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

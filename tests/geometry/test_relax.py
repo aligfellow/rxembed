@@ -71,9 +71,11 @@ def test_restrained_uff_reports_each_minimisation_to_its_record(caplog):
 
 def test_restrained_uff_relaxes_a_private_typeable_graph():
     cores = Chem.CombineMols(_sn2_core(), _sn2_core(), Point3D(8, 0, 0))  # each carbon donates to its chloride
+    terminal_boron = placed("C[N+]#[B]", [(-1.48, 0, 0), (0, 0, 0), (1.28, 0, 0)])
     sulfur = placed("C[S+]=[CH0-2]", [(-1.8, 0, 0), (0, 0, 0), (1.6, 0, 0)])  # UFF alone crushes C-S to 1.43 A
     for mol, frozen, surrogates, retyped in (
         (placed("C=[B]C", [(0, 0, 0), (1.5, 0, 0), (3, 0, 0)]), set(), {1: (5, 6)}, set()),
+        (terminal_boron, set(), {2: (5, 6)}, set()),
         (sulfur, set(), {1: (16, 16)}, set()),
         (embedded("NC(=[Se])N"), set(), {2: (34, 16)}, set()),
         (cores, {0, 1, 2, 6, 7, 8}, {}, {(1, 2), (7, 8)}),

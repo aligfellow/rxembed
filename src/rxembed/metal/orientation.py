@@ -22,7 +22,7 @@ from rxembed.graph import (
     no_aromatic_axis,
 )
 from rxembed.metal.distances import APEX_DONORS
-from rxembed.utils import CARBON_Z
+from rxembed.utils import CARBON_Z, SP2_DEGREE
 
 _PT = Chem.GetPeriodicTable()
 
@@ -172,6 +172,20 @@ def stripped_hybridisation(mol, bound=None) -> dict[int, Chem.HybridizationType]
     return out
 
 
+def pyramidal_atoms(mol, hyb=None) -> set[int]:
+    """Return sp3 atoms with at least three ligand sigma neighbours, including hydrogens.
+
+    Conjugation and aromatic flags do not impose a plane through such an atom, as in phospholes:
+    https://doi.org/10.1021/ja970463d. Use the shared ligand typing rather than the unstripped RDKit flags.
+    """
+    hyb = stripped_hybridisation(mol) if hyb is None else hyb
+    return {
+        atom.GetIdx()
+        for atom in mol.GetAtoms()
+        if hyb.get(atom.GetIdx()) == Chem.HybridizationType.SP3 and ligand_degree(atom) >= SP2_DEGREE
+    }
+
+
 def donation_axis(mol, d, all_donors, sphere=None, *, hyb=None, metals=1, stripped=None) -> list[int] | None:
     """Return donor `d`'s judgeable heavy substituents, or None when it donates along no axis.
 
@@ -318,22 +332,24 @@ def coplanar_donor(mol, metal, d, donor_set, *, hyb):
     return []
 
 
-def ring_hinge(mol, metal, donor_set):
+def ring_hinge(mol, metal, donor_set, *, hyb=None):
     """Return rows holding the metal in the plane of a small, fully conjugated chelate ring.
 
-    A ring whose whole metal-free D...D' path conjugates is planar as a unit, whatever each donor's hybridisation (a
-    dithiocarbamate and a benzenedithiolate hinge alike). Only 4- and 5-membered rings: a 6-ring (acac, nacnac, salen)
-    really folds. One ``ring_hinge`` row per donor D, atoms ``(M, D, D', X)``: the dihedral about the D-D' diagonal,
-    with M and X on opposite sides. D' is a co-donor, so no DG angle bound applies, only the FF torsion.
+    The metal-free D...D' path must conjugate with no pyramidal internal atom. The terminal donor's hybridisation
+    does not decide it: a dithiocarbamate and a benzenedithiolate hinge alike. Only 4- and 5-membered rings: a 6-ring
+    (acac, nacnac, salen) really folds. One ``ring_hinge`` row per donor D, atoms ``(M, D, D', X)``: the dihedral about
+    the D-D' diagonal, with M and X on opposite sides. D' is a co-donor, so no DG angle bound applies, only the FF
+    torsion.
     """
     stripped = _stripped_graph(mol)
+    pyramidal = pyramidal_atoms(stripped, hyb)
     donors = sorted(donor_set)
     rows = []
     for i, d in enumerate(donors):
         for other in donors[i + 1 :]:
             path = Chem.GetShortestPath(stripped, int(d), int(other))
             cap = _HINGE_CAP.get(len(path) + 1)  # ring size = the metal-free path atoms plus the metal itself
-            if cap is None:
+            if cap is None or pyramidal.intersection(path[1:-1]):
                 continue
             if not all(
                 stripped.GetBondBetweenAtoms(path[k], path[k + 1]).GetIsConjugated() for k in range(len(path) - 1)

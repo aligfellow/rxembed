@@ -6,7 +6,9 @@ before they run, and centroid atoms may be added to that surrogate graph.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
+from functools import cached_property, partial
 from typing import NamedTuple
 
 import numpy as np
@@ -14,8 +16,8 @@ from rdkit import Chem
 
 from rxembed.graph import COORDINATION_METALS, ETA2, frag_map, ligand_graph, torsion_path
 from rxembed.metal.centres import vertex_atom
-from rxembed.metal.polyhedra import DELTA, LAMBDA, VACANT, handedness, vertex_dirs
-from rxembed.stereo import apply_encoded_bond_stereo
+from rxembed.metal.polyhedra import DELTA, LAMBDA, VACANT, handedness, least_frames, slot_form, vertex_dirs
+from rxembed.stereo import ATROP_STEREO, apply_encoded_bond_stereo, canonical_cx_key, clear_ez
 from rxembed.utils import EZ_RELATION, STRAIGHT, dihedral_angle, without_atom_maps, without_zero_bonds
 
 _FACE_EPS = 1e-8
@@ -85,11 +87,10 @@ def _terminal_chalcogen_bond(bond):
     return False
 
 
-def _root_classes(mol, roots):
-    """Classify roots by graph symmetry after erasing each conjugated system's drawn Lewis form.
+def _symmetry_graph(mol):
+    """Erase each conjugated system's drawn Lewis form for coordination-site symmetry.
 
-    Resonance and metal-ligand redox move only bond orders and charges, so ranking with every conjugated bond one type
-    and every charge zero gives the same identity as enumerating every form, at any size.
+    Flatten drawn bond orders and charges, retaining stereo-bearing bonds so RDKit can preserve their configuration.
     """
     chemical = Chem.RWMol(mol)
     for bond in mol.GetBonds():
@@ -100,7 +101,13 @@ def _root_classes(mol, roots):
         Chem.SetConjugation(chemical)
         flat = Chem.RWMol(mol)
         for bond in chemical.GetBonds():
-            if bond.GetIsConjugated() or _terminal_chalcogen_bond(bond):
+            relation = EZ_RELATION.get(bond.GetStereo())
+            specified = relation is not None or bond.GetStereo() in ATROP_STEREO
+            if relation is not None:
+                # Native ranking distinguishes equivalent E/Z and CIS/TRANS enums; keep their reference atoms.
+                tag = Chem.BondStereo.STEREOCIS if relation == "cis" else Chem.BondStereo.STEREOTRANS
+                flat.GetBondBetweenAtoms(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()).SetStereo(tag)
+            if not specified and (bond.GetIsConjugated() or _terminal_chalcogen_bond(bond)):
                 flat_bond = flat.GetBondBetweenAtoms(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())
                 flat_bond.SetBondType(Chem.BondType.AROMATIC)
                 flat_bond.SetIsAromatic(False)
@@ -110,29 +117,34 @@ def _root_classes(mol, roots):
             atom.SetFormalCharge(0)
             atom.SetIsAromatic(False)
         flat.UpdatePropertyCache(strict=False)
-        ranks = list(Chem.CanonicalRankAtoms(flat, breakTies=False, includeAtomMaps=False))
     except (RuntimeError, ValueError) as exc:
         raise ValueError("RDKit could not canonicalize coordination-site identity") from exc
-    # the flat rank names each class, so a hand never flips with the drawn Lewis form
+    return flat.GetMol()
+
+
+def _root_classes(mol, roots):
+    """Classify roots on a prepared symmetry graph."""
+    try:
+        ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False, includeAtomMaps=False))
+    except (RuntimeError, ValueError) as exc:
+        raise ValueError("RDKit could not canonicalize coordination-site identity") from exc
     return {root: ranks[root] for root in roots}
 
 
 def donor_classes(mol, donors):
-    """Return `{donor: class}` by graph symmetry with each conjugated system's Lewis form erased (`_root_classes`)."""
+    """Return `{donor: class}` by graph symmetry with each conjugated system's Lewis form erased (`_symmetry_graph`)."""
     ranked, at = remove_routine_hydrogens(without_atom_maps(without_zero_bonds(mol)), donors)
-    classes = _root_classes(ranked, [at[donor] for donor in donors])
+    classes = _root_classes(_symmetry_graph(ranked), [at[donor] for donor in donors])
     return {donor: classes[at[donor]] for donor in donors}
 
 
-def site_classes(mol, sites, haptic=None, coordination=()):
-    """Map occupied coordination sites to graph-symmetry classes.
+def _site_graph(mol, sites, haptic, coordination):
+    """Rebase site atom sets onto the hydrogen-reduced ligand graph.
 
-    A marker joined to every atom of a haptic face ranks the rooted atom set, while temporary zero bonds retain
-    terminal and bridging donor roles (`coordination`, `DonorRole`s) on the stripped surrogate graph.
+    Temporary zero bonds retain terminal and bridging donor roles on the stripped surrogate graph.
     """
-    haptic = haptic or {}
-    occupied = [site for site in sites if site is not VACANT]
-    atoms = {atom for site in occupied for atom in (haptic.get(site) or (site,))}
+    site_atoms = {site: haptic.get(site, (site,)) for site in sites}
+    atoms = {atom for group in site_atoms.values() for atom in group}
     atoms.update(role.donor for role in coordination)
     rw = Chem.RWMol(without_zero_bonds(mol))
     for role in coordination:
@@ -147,27 +159,92 @@ def site_classes(mol, sites, haptic=None, coordination=()):
     apply_encoded_bond_stereo(work)
     # Complete the donor's stereo carriers before removing H and rebasing its point tag.
     ranked, at = remove_routine_hydrogens(without_atom_maps(work), atoms)
-    rw = Chem.RWMol(ranked)
-    markers = {}
-    for site in occupied:
-        marker = rw.AddAtom(Chem.Atom(0))
-        rw.GetAtomWithIdx(marker).SetNoImplicit(True)
-        for atom in haptic.get(site) or (site,):
-            rw.AddBond(marker, at[atom], Chem.BondType.ZERO)
-        markers[site] = marker
-    marked = rw.GetMol()
-    marked.UpdatePropertyCache(strict=False)
-    Chem.FastFindRings(marked)
-    classes = _root_classes(marked, markers.values())
-    return {site: (classes[marker],) for site, marker in markers.items()}
+    return ranked, {site: tuple(at[atom] for atom in group) for site, group in site_atoms.items()}
 
 
-def equivalent_site_assignments(classes, links=None, *, targets=None, sources=None):
-    """Yield class- and chelate-link-preserving target-to-source vertex maps."""
-    occupied = [vertex for vertex, value in enumerate(classes) if value is not None]
-    targets = occupied if targets is None else list(targets)
-    sources = occupied if sources is None else list(sources)
-    yield from _place(classes, {} if links is None else links, targets, sources, {})
+class SiteSymmetry:
+    """Own the site classes, chelate relations and exact assignment keys of one ligand-site set.
+
+    Equal individual classes and pair distances need not permit all their joint permutations. Slot-labelled atom sets
+    retain that information without enumerating molecular automorphisms or explicit-H permutations. Atom maps leave
+    stereo carriers intact; adding marker bonds can make a native atropisomer axis unreadable.
+    """
+
+    def __init__(self, mol, sites, haptic=None, coordination=()):
+        sites = tuple(site for site in sites if site is not VACANT)
+        self._haptic = dict(haptic or {})
+        graph, self._atoms = _site_graph(mol, sites, self._haptic, coordination)
+        self._graph = _symmetry_graph(graph)
+        self._graph.RemoveAllConformers()
+        self._keys = {}
+        self._links = _chelate_links(mol, sites, self._haptic)
+
+    @cached_property
+    def classes(self):
+        """Return site classes without E/Z; complete keys judge bond stereo and joint permutations."""
+        rw = Chem.RWMol(self._graph)
+        markers = {}
+        for site, atoms in self._atoms.items():
+            marker = rw.AddAtom(Chem.Atom(0))
+            rw.GetAtomWithIdx(marker).SetNoImplicit(True)
+            for atom in atoms:
+                rw.AddBond(marker, atom, Chem.BondType.ZERO)
+            markers[site] = marker
+        marked = rw.GetMol()
+        marked.UpdatePropertyCache(strict=False)
+        Chem.FastFindRings(marked)
+        # Native stereo ranks depend on raw E/Z references; the complete key retains their physical relation.
+        clear_ez(marked)
+        classes = _root_classes(marked, markers.values())
+        return {site: (classes[marker],) for site, marker in markers.items()}
+
+    def links(self, vertices):
+        """Return this seating's same-ligand vertex pairs labelled by graph distance."""
+        positions = {site: v for v, site in enumerate(vertices) if site is not VACANT}
+        return {frozenset(positions[site] for site in edge): length for edge, length in self._links.items()}
+
+    def labels(self, vertices, winding):
+        """Return coarse vertex labels with face winding, or None for a vacancy."""
+        return [
+            None if site is VACANT else (self.classes[site], winding.get(site, "") if site in self._haptic else "")
+            for site in vertices
+        ]
+
+    def key(self, vertices, slots):
+        """Return the complete site graph labelled by the seating's canonical slots."""
+        positions = {site: v for v, site in enumerate(vertices) if site is not VACANT}
+        labels = tuple(slots[positions[site]] + 1 for site in self._atoms)
+        if labels not in self._keys:
+            maps = {atom: label for atoms, label in zip(self._atoms.values(), labels, strict=True) for atom in atoms}
+            self._keys[labels] = canonical_cx_key(self._graph, maps)
+        return self._keys[labels]
+
+    def frames(self, geometry, vertices, *, labels):
+        """Return the canonical frames preserving the complete site graph."""
+        return least_frames(vertex_dirs(geometry), labels, self.links(vertices), partial(self.key, vertices))
+
+    def form(self, geometry, vertices, *, labels):
+        """Return the least exact seating form of these vertices."""
+        frame = self.frames(geometry, vertices, labels=labels)[0]
+        return slot_form(frame, labels, self.links(vertices), graph=self.key(vertices, frame))
+
+    def hand(self, geometry, vertices):
+        """Return the canonical metal hand, or empty for an achiral or undecidable seating."""
+        dirs = vertex_dirs(geometry)
+        if dirs is None:
+            return ""
+        return handedness(dirs, vertices, self.classes, self.links(vertices), partial(self.key, vertices))
+
+    def assignments(self, vertices, *, targets=None, sources=None):
+        """Yield target-to-source vertex maps preserving the complete ligand-site graph."""
+        classes = [None if site is VACANT else self.classes[site] for site in vertices]
+        occupied = [v for v, site in enumerate(vertices) if site is not VACANT]
+        targets = occupied if targets is None else list(targets)
+        sources = occupied if sources is None else list(sources)
+        base = self.key(vertices, tuple(range(len(vertices))))
+        for assigned in _place(classes, self.links(vertices), targets, sources, {}):
+            if self.key(vertices, tuple(assigned.get(v, v) for v in range(len(vertices)))) == base:
+                yield assigned
 
 
 def _place(classes, links, targets, sources, assigned):
@@ -306,7 +383,7 @@ def eta2_signatures(mol, face, ranks=None):
             )
         )
     mirror = tuple(sorted((key, "si" if name == "re" else "re") for key, name in signature))
-    return signature, mirror
+    return (signature, mirror) if signature != mirror else ((), ())
 
 
 def face_orientations(mol, face, ranks):
@@ -316,8 +393,8 @@ def face_orientations(mol, face, ranks):
     ``'P'`` or ``'M'``, and its s-cis form is a face side, or ``'c'`` when a mirror relates the two sides.
     """
     if len(face) == ETA2:  # a face has a side to name only when its two mirror orientations differ
-        signature, mirror = eta2_signatures(mol, face)
-        sides = ("+", "-") if signature and signature != mirror else ()
+        signature, _mirror = eta2_signatures(mol, face)
+        sides = ("+", "-") if signature else ()
     else:
         sides = ("+", "-") if _canonical_face_walk(mol, face, ranks) is not None else ()
     if torsion_path(mol, face) is None:
@@ -336,6 +413,8 @@ def _face_side(normal, direction, area_scale):
 
 def _eta2_winding(mol, pos, metal, face, eta2_ranks):
     """Return an eta2 face's token from the re/si side the metal takes at each CIP-orderable centre, or ``''``."""
+    if not eta2_signatures(ligand_graph(mol), face)[0]:
+        return ""
     try:
         eta2_ranks = list(Chem.ComputeAtomCIPRanks(without_atom_maps(mol))) if eta2_ranks is None else eta2_ranks
     except (RuntimeError, ValueError):
@@ -456,7 +535,7 @@ def face_descriptors(mol, donors, haptic, windings):
         face = haptic.get(dummy, ())
         if len(face) == ETA2:
             signature, mirror = eta2_signatures(mol, face, priorities)
-            if winding in "+-" and signature and signature != mirror:
+            if winding in "+-" and signature:
                 selected = min(signature, mirror) if winding == "+" else max(signature, mirror)
                 out[dummy] = f"({','.join(name for _key, name in selected)})"
             continue
@@ -474,42 +553,20 @@ def face_descriptors(mol, donors, haptic, windings):
     return out
 
 
-def chelate_links(mol, vertices, haptic=None, distances=None):
-    """Return same-ligand vertex pairs labelled by their shortest graph distance."""
-    haptic = haptic or {}
+def _chelate_links(mol, sites, haptic):
+    """Return same-ligand site pairs labelled by their shortest graph distance."""
     frag = frag_map(mol)
-    occupied = [vertex for vertex in range(len(vertices)) if vertices[vertex] is not VACANT]
     pairs = [
         (a, b)
-        for i, a in enumerate(occupied)
-        for b in occupied[i + 1 :]
-        if frag[vertex_atom(haptic, vertices[a])] == frag[vertex_atom(haptic, vertices[b])]
+        for a, b in itertools.combinations(sites, 2)
+        if frag[vertex_atom(haptic, a)] == frag[vertex_atom(haptic, b)]
     ]
     if not pairs:
         return {}
-    distances = Chem.GetDistanceMatrix(ligand_graph(mol)) if distances is None else distances
+    distances = Chem.GetDistanceMatrix(ligand_graph(mol))
     return {
         frozenset((a, b)): min(
-            int(distances[left][right])
-            for left in haptic.get(vertices[a], (vertices[a],))
-            for right in haptic.get(vertices[b], (vertices[b],))
+            int(distances[left][right]) for left in haptic.get(a, (a,)) for right in haptic.get(b, (b,))
         )
         for a, b in pairs
     }
-
-
-def chirality_of(mol, geometry, vertices, haptic=None, coordination=(), *, classes=None, links=None):
-    """Return the canonical metal-centre hand, or empty when achiral or undecidable.
-
-    Point-group parity uses canonical site classes plus graph-distance-labelled donor links, so atom order,
-    resonance localization and proper rotation cannot change the result.
-    """
-    dirs = vertex_dirs(geometry)
-    if dirs is None:
-        return ""
-    return handedness(
-        dirs,
-        list(vertices),
-        site_classes(mol, vertices, haptic, coordination) if classes is None else classes,
-        chelate_links(mol, vertices, haptic) if links is None else links,
-    )

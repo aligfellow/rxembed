@@ -62,7 +62,11 @@ from rxembed.metal.slots import (
     short_chelate_pairs,
 )
 from rxembed.metal.sphere import LigandFacts, compile_constraints
-from rxembed.metal.stereo import MIRROR, chelate_links, chirality_of, donor_classes, face_orientations, site_classes
+from rxembed.metal.stereo import (
+    MIRROR,
+    donor_classes,
+    face_orientations,
+)
 
 _SCREEN_SITES = 8  # Keep the finite raw pool bounded before applying whole-network reach screening.
 
@@ -134,7 +138,7 @@ def _retained_seating(problem, metal, facts):
     base, padded, geom, haptic = problem.mol, problem.donors, problem.geometry, problem.haptic
     if not base.GetNumConformers():
         return None
-    retained = input_ordering(base, metal, padded, geom, haptic, classes=problem.classes)
+    retained = input_ordering(base, metal, padded, geom, problem.symmetry)
     if retained is None or not shape_gap(base, metal, [padded[k] for k in retained], haptic, geom).matches:
         return None
     if facts is None:
@@ -404,14 +408,14 @@ def _centres_for_geometry(request, facts, context, centre, geom, collapsed):
         logger.info(
             "metal[%s]: held %d short chelate pair(s) off trans pairs (screen=False lifts it)", geom, len(linked)
         )
-    classes = site_classes(base, padded, haptic, facts.roles)
+    symmetry = facts.symmetry(padded, haptic)
     problem = SeatingProblem(
         base,
         tuple(padded),
         geom,
         haptic,
-        _told_apart(facts, context, m, classes, haptic, request.held),
-        distances,
+        _told_apart(facts, context, m, symmetry.classes, haptic, request.held),
+        symmetry,
         linked,
     )
     retained = _retained_seating(problem, m, screen)
@@ -423,8 +427,8 @@ def _centres_for_geometry(request, facts, context, centre, geom, collapsed):
     )
     for order in distinct_vertex_orderings(problem, perms, retained=retained, max_arrangements=raw_limit):
         od = [padded[k] for k in order]  # vertex -> donor atom, haptic centroid, or VACANT
-        links = chelate_links(base, od, haptic, distances) if tethered else ()
-        hand = chirality_of(base, geom, od, haptic, classes=classes, links=links)
+        links = symmetry.links(od)
+        hand = symmetry.hand(geom, od)
         active = seated_centre(centre, geom, od, haptic, winding, hand)
         others = (other for other in context if other.atom != m)
         candidate = Species(mol=facts.graph, centres=(active, *others))

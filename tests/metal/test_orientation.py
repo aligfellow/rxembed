@@ -61,6 +61,19 @@ def _tertiary_amine_palladium():
     return mol, metal, amine, {methyl, fifth}
 
 
+def test_ring_hinges_require_no_pyramidal_atom_inside_the_ligand_path():
+    for smiles, count in (
+        ("[Pd+2]1(<-[Cl-])(<-[Cl-])<-[p]2(C)p(C)p(C)[p]->1(C)p2C", 0),
+        ("CN(C)C1=[S]->[Pd+2](<-[Cl-])(<-[Cl-])<-[S-]1", 2),
+        ("[Pd+2]1(<-[Cl-])(<-[Cl-])<-[S-]c2ccccc2[S-]->1", 2),
+    ):
+        facts = _facts(smiles)
+        metal = facts.donor_bonds[0][1]
+        donors = {donor for donor, centre in facts.donor_bonds if centre == metal}
+
+        assert len(orientation.ring_hinge(facts.mol, metal, donors)) == count, smiles
+
+
 def test_each_donor_class_is_walled_and_held_in_its_plane():
     """An sp donor is held straight, a free pyridine N on its ring's external bisector; a small conjugated chelate
     ring is held flat at its hinge, one row per donor. A hydride and a bridge donate along no axis of their own.

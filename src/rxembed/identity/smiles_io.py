@@ -23,7 +23,6 @@ from rxembed.identity.species import (
     centre_from_slots,
     centre_state,
     graph_with_stereo,
-    site_keys,
 )
 from rxembed.metal.centres import (
     canonical_metal_graph,
@@ -37,18 +36,14 @@ from rxembed.metal.polyhedra import (
     POLYHEDRA,
     SLOT_BOND_PROP,
     VACANT,
-    least_frames,
     read_slot_notes,
     record,
     resolve_geometry,
     slot_note,
-    vertex_dirs,
 )
 from rxembed.metal.sphere import LigandFacts
 from rxembed.metal.stereo import (
-    chelate_links,
     donor_classes,
-    equivalent_site_assignments,
     face_orientations,
     remove_routine_hydrogens,
 )
@@ -59,6 +54,7 @@ from rxembed.stereo import (
     bond_stereo_code,
     defined_stereo_label,
     encoded_bond_stereo,
+    label_stereo_key,
 )
 from rxembed.utils import (
     EZ_RELATION,
@@ -353,18 +349,22 @@ class _StereoTargets:
         return order
 
 
-def _rebase_native_stereo(mol, wanted, wanted_bonds, params):
+def _rebase_native_stereo(mol, wanted, wanted_bonds, params, cx_bonds):
     """Write through RDKit's coordinate-bond canonical order, so a tag beside a dative bond keeps its hand.
 
     RDKit's arrow writer ignores outgoing dative bonds when it rebases a point tag; its coordinate-bond CX writer counts
     every carrier. That canonical order is parsed once and arrows written in it, since canonicalising corrected tags
-    again cycles.
+    again cycles. E/Z stored in CX fields participates through temporary atom labels, shared with site keys.
     """
+    atom_maps = {atom.GetIdx(): atom.GetAtomMapNum() for atom in mol.GetAtoms()} if cx_bonds else {}
     for bond in mol.GetBonds():
         if bond.GetBondDir() in (Chem.BondDir.UNKNOWN, Chem.BondDir.EITHERDOUBLE):
             bond.SetBondDir(Chem.BondDir.NONE)
         if bond.GetStereo() == Chem.BondStereo.STEREOANY:
             bond.SetStereo(Chem.BondStereo.STEREONONE)
+    if cx_bonds:
+        ranks = Chem.CanonicalRankAtoms(mol, breakTies=False)
+        label_stereo_key(mol, dict(enumerate(ranks)), cx_bonds)
     params.includeDativeBonds = False
     Chem.MolToSmiles(mol, params)
     order = list(mol.GetPropsAsDict(True, True)["_smilesAtomOutputOrder"])
@@ -373,6 +373,8 @@ def _rebase_native_stereo(mol, wanted, wanted_bonds, params):
         mol, params, Chem.CXSmilesFields.CX_COORDINATE_BONDS | Chem.CXSmilesFields.CX_ZERO_BONDS
     )
     back = parse_smiles(canonical, remove_hs=False)
+    for idx, label in atom_maps.items():
+        back.GetAtomWithIdx(positions[idx]).SetAtomMapNum(label)
     mapped_wanted = {positions[idx]: code for idx, code in wanted.items()}
     for idx, code in wanted.items():
         if code not in POINT_TAGS:
@@ -386,7 +388,7 @@ def _rebase_native_stereo(mol, wanted, wanted_bonds, params):
     return smi, [order[idx] for idx in rebased_order], rebased_bonds
 
 
-def _write_native_stereo(mol, wanted, wanted_bonds, *, rebase=True):
+def _write_native_stereo(mol, wanted, wanted_bonds, *, rebase=True, cx_bonds=None):
     """Return ``(smiles, written atom order, bond positions)``, keeping only stereo proved on the ligand graph.
 
     RDKit's writer can rebase a tag, so each trial is parsed back and its wrong centres and bonds flipped for the next.
@@ -396,10 +398,13 @@ def _write_native_stereo(mol, wanted, wanted_bonds, *, rebase=True):
     params = Chem.SmilesWriteParams()
     params.cleanStereo = False  # every retained tag was proved upstream; RDKit otherwise deletes chiral amines
     params.canonical = rebase
-    if rebase and any(
-        bond.GetBondType() == Chem.BondType.DATIVE and bond.GetBeginAtomIdx() in wanted for bond in mol.GetBonds()
+    if rebase and (
+        cx_bonds
+        or any(
+            bond.GetBondType() == Chem.BondType.DATIVE and bond.GetBeginAtomIdx() in wanted for bond in mol.GetBonds()
+        )
     ):
-        return _rebase_native_stereo(mol, wanted, wanted_bonds, params)
+        return _rebase_native_stereo(mol, wanted, wanted_bonds, params, cx_bonds)
     targets = _StereoTargets.of(mol, wanted, wanted_bonds)
     candidate = Chem.Mol(mol)
     for _ in range(max(3, len(wanted) + len(wanted_bonds) + 2)):
@@ -649,9 +654,10 @@ def write_dative(mol, stereo):
         frozenset(reduced[idx] for idx in pair): code for pair, code in wanted_bonds.items() if pair <= reduced.keys()
     }
     unwritable = {pair for pair in wanted_bonds if not _writable_ez(out, pair)}
+    cx_bonds = {pair: wanted_bonds[pair] for pair in unwritable}
     _clear_bond_stereo(out, unwritable)
     wanted_bonds = {pair: code for pair, code in wanted_bonds.items() if pair not in unwritable}
-    smi, written, bonds = _write_native_stereo(out, wanted, wanted_bonds)
+    smi, written, bonds = _write_native_stereo(out, wanted, wanted_bonds, cx_bonds=cx_bonds)
     _check_round_trip(out, smi, written, expected)
     return (
         smi,
@@ -761,10 +767,12 @@ def _append_cx(core, fields):
 
 def _cx_bond_stereo(core, stereo, at, bonds):
     """Return CX fields for the E/Z of `stereo` that the plain SMILES `core` cannot carry."""
+    wanted = stereo.bonds
+    if not wanted:
+        return []
     fields = {"c": set(), "t": set()}
     parsed = parse_smiles(core, remove_hs=False)
-    wanted = stereo.bonds
-    parsed_ez = defined_stereo_label(parsed, metal_indices(parsed)).bonds if wanted else {}
+    parsed_ez = defined_stereo_label(parsed, metal_indices(parsed)).bonds
     encoded = []
     for pair, expected in wanted.items():
         if not pair <= at.keys():
@@ -1139,9 +1147,8 @@ def _tag_centre(facts, atom):
     return centre_from_slots(facts, atom.GetIdx(), geometry, dict(zip(vertices, donors, strict=False)))
 
 
-def _canonical_site_keys(facts, vertices, haptic, winding, at):
-    """Return `site_keys` with each class named by its atoms' written positions `at`."""
-    keys = site_keys(facts, vertices, haptic, winding)
+def _canonical_site_keys(keys, vertices, haptic, at):
+    """Name each site class by its atoms' written positions `at`."""
     positions = {}
     for donor, key in zip(vertices, keys, strict=True):
         if key is not None:
@@ -1155,17 +1162,16 @@ def _ways(facts, centre, sites, at, coupled):
     A centre without coupled donors has only its least way.
     """
     vertices, haptic, winding, _donors = sites
-    keys = _canonical_site_keys(facts, vertices, haptic, winding, at)
-    links = chelate_links(facts.mol, vertices, haptic)
+    symmetry = facts.symmetry(vertices, haptic)
+    keys = _canonical_site_keys(symmetry.labels(vertices, winding), vertices, haptic, at)
     occupied = [v for v, donor in enumerate(vertices) if donor is not VACANT]
     atoms = {v: haptic.get(vertices[v], (vertices[v],)) for v in occupied}
     targets = sorted(occupied, key=lambda v: min(at[atom] for atom in atoms[v]))
-    classes = [None if key is None else key[0] for key in keys]
     geometry = {centre.atom: metal_note(centre)}
     ways = []
-    for slots in least_frames(vertex_dirs(centre.geometry), keys, links):
+    for slots in symmetry.frames(centre.geometry, vertices, labels=keys):
         sources = sorted(occupied, key=lambda v, slots=slots: (slots[v], keys[v][1]))
-        for assigned in equivalent_site_assignments(classes, links, targets=targets, sources=sources):
+        for assigned in symmetry.assignments(vertices, targets=targets, sources=sources):
             notes = {atom: slot_note(slots[s], keys[s][1]) for t, s in assigned.items() for atom in atoms[t]}
             ways.append(
                 (geometry | notes, {atoms[t][0]: atoms[s][0] for t, s in assigned.items() if atoms[t][0] in coupled})

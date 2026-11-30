@@ -34,12 +34,9 @@ from rxembed.metal.polyhedra import (
     SlotForm,
     chirality_tag,
     describe,
-    least_frames,
     record,
     relabels,
     resolve_geometry,
-    slot_form,
-    vertex_dirs,
 )
 from rxembed.metal.shape import (
     APICAL_MIN,
@@ -51,14 +48,11 @@ from rxembed.metal.slots import input_ordering, order_label, pinned_vertices
 from rxembed.metal.sphere import LigandFacts
 from rxembed.metal.stereo import (
     MIRROR,
-    chelate_links,
-    chirality_of,
     donor_classes,
     face_descriptors,
     face_orientations,
     face_winding,
     retold_winding,
-    site_classes,
 )
 from rxembed.stereo import (
     LigandStereo,
@@ -173,7 +167,7 @@ class Species:
         seated = replace(self, mol=graph.GetMol(), centres=tuple(centres))
         facts = LigandFacts(seated.mol)
         vertices, haptic, _winding, _donors = seated.sites[metal]
-        centres[k] = centres[k]._replace(hand=chirality_of(facts.mol, centre.geometry, vertices, haptic, facts.roles))
+        centres[k] = centres[k]._replace(hand=facts.symmetry(vertices, haptic).hand(centre.geometry, vertices))
         return replace(seated, centres=tuple(centres))
 
     def __str__(self):
@@ -252,7 +246,7 @@ def centre_from_slots(facts, metal, geometry, slots):
     if there is one.
     """
     donors = [donor for donor, owner in facts.donor_bonds if owner == metal]
-    base, sites, haptic = collapse_haptic(facts.mol, donors)  # each haptic face -> one centroid vertex
+    _base, sites, haptic = collapse_haptic(facts.mol, donors)  # each haptic face -> one centroid vertex
     if not sites:
         logger.warning("Species: the metal has no donor bonds, so this %s sphere is vacant; use dative bonds", geometry)
     n = POLYHEDRA[geometry].cn
@@ -261,7 +255,7 @@ def centre_from_slots(facts, metal, geometry, slots):
     padded = [*sites, *[VACANT] * (n - len(sites))]
     vertices = [padded[k] for k in seat_order(padded, haptic, slots)]
     winding = observed_haptic_windings(facts.mol, metal, donors, haptic)
-    hand = chirality_of(base, geometry, vertices, haptic, facts.roles)
+    hand = facts.symmetry(vertices, haptic).hand(geometry, vertices)
     centre = facts.centre(metal)
     return seated_centre(centre, geometry, vertices, haptic, winding, hand)
 
@@ -293,7 +287,7 @@ def centre_arrangement(facts, centre):
     descriptors = face_descriptors(facts.mol, donors, haptic, winding)
     base_labels = [_site_symbol(facts.mol, donor, haptic, winding, descriptors) for donor in vertices]
     labels = list(base_labels)
-    classes = site_classes(facts.mol, vertices, haptic, facts.roles)
+    classes = facts.symmetry(vertices, haptic).classes
     for position, donor in enumerate(vertices):
         if donor not in haptic:
             continue
@@ -394,8 +388,8 @@ def retold_centres(source, target, centres):
     facts, sites = LigandFacts(target), materialized_states(target, wound)
     return tuple(
         centre._replace(
-            hand=chirality_of(
-                facts.mol, centre.geometry, sites[centre.atom].vertices, sites[centre.atom].haptic, facts.roles
+            hand=facts.symmetry(sites[centre.atom].vertices, sites[centre.atom].haptic).hand(
+                centre.geometry, sites[centre.atom].vertices
             )
         )
         if centre.hand
@@ -431,9 +425,8 @@ class CentreState(NamedTuple):
 def centre_state(facts, centre):
     """Return the `CentreState` of `centre`."""
     vertices, haptic, winding, _donors = materialized_states(facts.graph, (centre,))[centre.atom]
-    keys = site_keys(facts, vertices, haptic, winding)
-    links = chelate_links(facts.mol, vertices, haptic)
-    form = slot_form(least_frames(vertex_dirs(centre.geometry), keys, links)[0], keys, links)
+    symmetry = facts.symmetry(vertices, haptic)
+    form = symmetry.form(centre.geometry, vertices, labels=symmetry.labels(vertices, winding))
     return CentreState(geometry=centre.geometry, hand=centre.hand, form=form)
 
 
@@ -482,12 +475,12 @@ def fitted_centre(facts, metal, geometry):
     donors = [donor for donor, owner in facts.donor_bonds if owner == metal]
     base, sites, haptic = collapse_haptic(facts.mol, donors)
     padded = [*sites, *[VACANT] * (POLYHEDRA[geometry].cn - len(sites))]
-    classes = site_classes(base, padded, haptic, facts.roles)
-    order = input_ordering(base, metal, padded, geometry, haptic, classes=classes)
+    symmetry = facts.symmetry(padded, haptic)
+    order = input_ordering(base, metal, padded, geometry, symmetry)
     if order is None:
         return None
     vertices = [padded[k] for k in order]
-    hand = chirality_of(base, geometry, vertices, haptic, classes=classes)
+    hand = symmetry.hand(geometry, vertices)
     winding = observed_haptic_windings(facts.mol, metal, donors, haptic)
     return seated_centre(facts.centre(metal), geometry, vertices, haptic, winding, hand)
 
@@ -696,25 +689,6 @@ def matches(species, keys):
         and (stereo is None or matches_stereo(species.stereo, stereo))
         and _haptic_matches(facts, centres, keys.get("haptic"))
     )
-
-
-def site_keys(facts, vertices, haptic, winding):
-    """Return one key per vertex, None when vacant, that ties exactly for equivalent sites.
-
-    A donor's key is its symmetry class; a haptic face adds its winding, so identical Cp rings tie. Keys hold no atom
-    index, so every writer agrees.
-    """
-    classes = site_classes(facts.mol, vertices, haptic, facts.roles)
-    keys = []
-    for d in vertices:
-        if d is VACANT:
-            keys.append(None)
-        elif d in haptic:
-            wind = winding.get(d, "")
-            keys.append((classes[d], wind))
-        else:
-            keys.append((classes[d], ""))
-    return keys
 
 
 def without_conformers(species):
