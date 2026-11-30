@@ -61,4 +61,5 @@ sample bar beside it stacks fail on pass by the same category.
 
 The COD stereo roundtrip in `tests/identity/test_smiles_io.py` uses tmQMg refcode CIKCUY under the tmQMg MIT
 licence in `LICENSES.md`. The mirror-equivalent eta2 face regression there uses tmQMg refcode MEWCIA.
+The resonance-stereo graph in `tests/metal/test_centres.py` uses tmQMg refcode JAYGAU under the same licence.
 The C3-TACN cobalt graph in `tests/metal_fixtures.py` and `examples/07_metal.ipynb` is a hand-built regression.

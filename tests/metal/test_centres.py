@@ -95,6 +95,18 @@ def test_charge_never_moves_across_an_unshown_ez():
     assert rx.cxsmiles(redrawn) == rx.cxsmiles(embedded)
 
 
+def test_charge_normalization_retains_an_embeddable_tetrahedral_donor():
+    mol = rx.parse_smiles(
+        "[H-]->[Ru+2]123456(<-[cH]7[cH]->1[c]->2(C(C)C)[cH]->3[cH]->4[c]->57C)"
+        "<-[C@H-](S(=O)(=O)c1ccccc1)P(c1ccccc1)(c1ccccc1)=[N]->6[Si](C)(C)C "
+        "|atomProp:0.atomNote.s0:1.atomNote.TET-lambda:2.atomNote.s1:3.atomNote.s1:4.atomNote.s1:"
+        "8.atomNote.s1:9.atomNote.s1:10.atomNote.s1:12.atomNote.s3:35.atomNote.s2|"
+    )
+    embedded = rx.embed(rx.cxsmiles(mol), n=1, seed=42)
+
+    assert rx.identity(embedded.mol) == rx.identity(mol)
+
+
 def test_open_orders_cages_and_unbalanced_bridges_are_refused():
     """A Cp drawn with single bonds only leaves its pi bonds and charge open, so it is not one species."""
     open_cp = Chem.MolFromSmiles("[CH]12[CH]3[CH]4[CH]5[CH]1[Fe]2345Cl", sanitize=False)
