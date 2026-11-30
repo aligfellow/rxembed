@@ -27,6 +27,7 @@ from rxembed.utils import (
 )
 
 _MIN_POINT_BRANCHES = 3
+_SMILES_MAX_EZ_DEGREE = 3  # RDKit's double-bond writer accepts two or three neighbours per end
 _CHELATE_LOCK_BONDS = 3  # axis atom, ortho atom, donor, metal
 _MIN_BLOCKED_ORTHO_CONNECTIONS = 3  # the ring's two and a substituent or fusion
 _MIN_BRIDGE_METALS = 2
@@ -776,7 +777,7 @@ def renumber_atoms(mol, order):
 def canonical_cx_key(mol, atom_maps):
     """Return a canonical native CX key with the given atom maps and all assigned stereo retained.
 
-    Read a prepared work graph whose zero bonds carry coordination roles. Native canonical writing needs them as
+    Read a normalized work graph whose zero bonds carry coordination roles. Native canonical writing needs them as
     single bonds to count the donor's stereo carriers; the key never leaves this private graph.
     """
     graph = Chem.Mol(mol)
@@ -784,12 +785,36 @@ def canonical_cx_key(mol, atom_maps):
         if bond.GetBondType() == Chem.BondType.ZERO:
             bond.SetBondType(Chem.BondType.SINGLE)
     graph.UpdatePropertyCache(strict=False)
-    for atom, label in atom_maps.items():
-        graph.GetAtomWithIdx(atom).SetAtomMapNum(label)
+    unwritten = [
+        bond
+        for bond in graph.GetBonds()
+        if bond.GetStereo() in EZ_RELATION
+        and any(atom.GetDegree() > _SMILES_MAX_EZ_DEGREE for atom in (bond.GetBeginAtom(), bond.GetEndAtom()))
+    ]
+    ez_labels = {}
+    if unwritten:
+        ranking = Chem.Mol(without_zero_bonds(mol))
+        bonds = [ranking.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in unwritten]
+        for bond in bonds:
+            bond.ClearProp("_CIPCode")
+        Chem.AssignCIPLabels(ranking, bondsToLabel=[bond.GetIdx() for bond in bonds])
+        for bond in bonds:
+            code = bond.GetPropsAsDict().get("_CIPCode")
+            if code not in {"E", "Z"}:
+                raise ValueError(
+                    "RDKit cannot rank assigned double-bond stereo in coordination-site identity; "
+                    "check the ligand's bond orders and stereo references"
+                )
+            ez_labels.update(dict.fromkeys((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()), 1 if code == "E" else 2))
+        clear_ez(graph, {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in unwritten})
+    for atom in graph.GetAtoms():
+        label = atom_maps.get(atom.GetIdx(), 0)
+        # Pack omitted E/Z beside the slot: 3 * slot + (0 unset, 1 E, 2 Z) on the same graph.
+        atom.SetAtomMapNum(3 * label + ez_labels.get(atom.GetIdx(), 0) if ez_labels else label)
     Chem.SetDoubleBondNeighborDirections(graph)
     params = Chem.SmilesWriteParams()
     params.cleanStereo = False
-    # The body carries E/Z; redundant CX c/t fields depend on the input reference atoms.
+    # Native CX c/t fields depend on the input reference atoms.
     flags = Chem.CXSmilesFields.CX_BOND_ATROPISOMER | Chem.CXSmilesFields.CX_ENHANCEDSTEREO
     if not _axis_tags(graph):
         return Chem.MolToCXSmiles(graph, params, flags)

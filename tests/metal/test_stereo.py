@@ -48,6 +48,30 @@ def test_joint_site_key_preserves_bond_stereo():
         assert keys[0] != keys[1], left
 
 
+def test_eta2_arrangements_keep_fully_substituted_alkene_stereo():
+    core = "C[C]1(Cl)=[C](C)(Cl)->[Pt+2]<-12(<-[F-])(<-[Br-])<-[C](C)(Cl)=[C]->2(C)Cl"
+    for fields, count in (("t:2,12", 7), ("c:12,t:2", 6)):
+        mol = rx.parse_smiles(f"{core} |{fields}|")
+        rebased = Chem.Mol(mol)
+        bond = next(b for b in rebased.GetBonds() if b.GetBondType() == Chem.BondType.DOUBLE)
+        left, right = bond.GetStereoAtoms()
+        other = next(
+            n.GetIdx()
+            for n in bond.GetBeginAtom().GetNeighbors()
+            if n.GetIdx() not in (left, bond.GetEndAtomIdx()) and n.GetAtomicNum() != 78
+        )
+        bond.SetStereoAtoms(other, right)
+        tag = (
+            Chem.BondStereo.STEREOCIS
+            if bond.GetStereo() in (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOTRANS)
+            else Chem.BondStereo.STEREOTRANS
+        )
+        bond.SetStereo(tag)
+        graphs = [mol, rebased]
+        graphs += [renumber_atoms(one, list(reversed(range(one.GetNumAtoms())))) for one in graphs]
+        assert [len(rx.isomers(one, geometry="SPL", screen=False)) for one in graphs] == [count] * len(graphs)
+
+
 def test_site_permutations_preserve_equivalent_ez_reference_atoms():
     mol = rx.parse_smiles("Cl/C(C)=N/O.Cl/C(C)=N/O")
     sites = [atom.GetIdx() for atom in mol.GetAtoms() if atom.GetSymbol() == "N"]
