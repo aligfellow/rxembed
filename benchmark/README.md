@@ -4,12 +4,15 @@ Read each structure's XYZ, write it as a CX SMILES, and embed that CX string fre
 freshly embedded structure's own CX matches the input's. Each results CSV row also carries timing, core
 RMSD, the metal, and kappa/eta denticity; see `run.py`'s `FIELDS` for the exact columns.
 Blank core RMSDs are unavailable measurements, including searches that exhaust the symmetry cap.
+Ligand-class plots count rows whose input descriptors can be read, including failed round trips; unavailable
+descriptors stay blank.
 
 ## Commands
 
 ```sh
 just bench                   # the 100 shipped fixtures, compared against baseline.csv
 just bench tmqmg --size N    # a MaxMin-diverse sample of a local tmQMg clone (RXEMBED_TMQMG_DIR)
+just bench tmqmg --only ID1 ID2  # replay explicit IDs, including rows outside the automatic sampling scope
 just bench-plot              # regenerate benchmark/figures/*.png from a results CSV
 just test                   # library and benchmark scorer tests
 ```
@@ -21,6 +24,7 @@ To accept a measured change, copy the new results CSV over `benchmark/baseline.c
 `_in_scope` keeps a row only when its SMILES parses and it carries no carborane-like cage (>=5 B, any
 C). The sample itself is RDKit's MaxMin diversity picker over a metal/donor/ligand fingerprint, at a
 fixed seed, seeded by one typical structure per metal; it never selects on pass/fail.
+Explicit `--only` IDs use the full property table, so missing SMILES metadata does not prevent replaying an XYZ.
 
 ## Figures
 
