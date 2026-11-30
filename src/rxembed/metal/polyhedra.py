@@ -711,11 +711,11 @@ class SlotForm(NamedTuple):
     graph: str = ""  # the complete site-labelled ligand graph, when supplied
 
 
-def slot_form(q, keys, links=None, *, graph=""):
+def slot_form(q, keys, links, *, graph=""):
     """Return the `SlotForm` of the arrangement with site `keys` and labelled `links` in the frame `q`."""
     return SlotForm(
         seats=tuple(sorted((q[v], keys[v]) for v in range(len(q)) if keys[v] is not None)),
-        links=tuple(sorted((tuple(sorted(q[v] for v in edge)), label) for edge, label in (links or {}).items())),
+        links=tuple(sorted((tuple(sorted(q[v] for v in edge)), label) for edge, label in links.items())),
         graph=graph,
     )
 

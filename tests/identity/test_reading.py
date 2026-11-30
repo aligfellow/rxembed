@@ -635,7 +635,7 @@ def test_metal_shapes_reads_the_selected_conformer():
 
 
 def test_metal_shapes_requires_an_integer_conformer_id():
-    _iso, sphere = _cadmium_near_tie()
+    sphere = placed("C", [(0, 0, 0)])
     for invalid in (0.8, "0", True):
         with pytest.raises(TypeError, match="conf_id must be an integer"):
             rx.metal_shapes(sphere, invalid)

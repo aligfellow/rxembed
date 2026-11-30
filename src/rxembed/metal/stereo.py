@@ -143,9 +143,8 @@ def _site_graph(mol, sites, haptic, coordination):
 
     Temporary zero bonds retain terminal and bridging donor roles on the stripped surrogate graph.
     """
-    haptic = haptic or {}
-    occupied = [site for site in sites if site is not VACANT]
-    atoms = {atom for site in occupied for atom in (haptic.get(site) or (site,))}
+    site_atoms = {site: haptic.get(site, (site,)) for site in sites}
+    atoms = {atom for group in site_atoms.values() for atom in group}
     atoms.update(role.donor for role in coordination)
     rw = Chem.RWMol(without_zero_bonds(mol))
     for role in coordination:
@@ -160,7 +159,7 @@ def _site_graph(mol, sites, haptic, coordination):
     apply_encoded_bond_stereo(work)
     # Complete the donor's stereo carriers before removing H and rebasing its point tag.
     ranked, at = remove_routine_hydrogens(without_atom_maps(work), atoms)
-    return ranked, {site: tuple(at[atom] for atom in haptic.get(site, (site,))) for site in occupied}
+    return ranked, {site: tuple(at[atom] for atom in group) for site, group in site_atoms.items()}
 
 
 class SiteSymmetry:
@@ -204,9 +203,8 @@ class SiteSymmetry:
         positions = {site: v for v, site in enumerate(vertices) if site is not VACANT}
         return {frozenset(positions[site] for site in edge): length for edge, length in self._links.items()}
 
-    def labels(self, vertices, winding=None):
+    def labels(self, vertices, winding):
         """Return coarse vertex labels with face winding, or None for a vacancy."""
-        winding = winding or {}
         return [
             None if site is VACANT else (self.classes[site], winding.get(site, "") if site in self._haptic else "")
             for site in vertices

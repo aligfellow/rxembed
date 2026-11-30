@@ -756,10 +756,12 @@ def _append_cx(core, fields):
 
 def _cx_bond_stereo(core, stereo, at, bonds):
     """Return CX fields for the E/Z of `stereo` that the plain SMILES `core` cannot carry."""
+    wanted = stereo.bonds
+    if not wanted:
+        return []
     fields = {"c": set(), "t": set()}
     parsed = parse_smiles(core, remove_hs=False)
-    wanted = stereo.bonds
-    parsed_ez = defined_stereo_label(parsed, metal_indices(parsed)).bonds if wanted else {}
+    parsed_ez = defined_stereo_label(parsed, metal_indices(parsed)).bonds
     encoded = []
     for pair, expected in wanted.items():
         if not pair <= at.keys():

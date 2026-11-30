@@ -53,8 +53,8 @@ sample bar beside it stacks fail on pass by the same category.
 |---|---|---|---|
 | tmQMg | 65 | github.com/hkneiding/tmQMg | MIT, (c) 2024 Hannes Kneiding |
 | OIN | 34 | github.com/tjmustard/OIN-SMILES | MIT, (c) 2025 Thomas J. L. Mustard |
+| rxembed | 1 | Mn/Fe hydride example (MnH) | Project MIT licence in `LICENSE` |
 
 The COD stereo roundtrip in `tests/identity/test_smiles_io.py` uses tmQMg refcode CIKCUY under the tmQMg MIT
 licence in `LICENSES.md`. The mirror-equivalent eta2 face regression there uses tmQMg refcode MEWCIA.
-The C3-TACN cobalt graph in `tests/metal_fixtures.py` and `examples/07_metal.ipynb` is a hand-built symmetry
-regression.
+The C3-TACN cobalt graph in `tests/metal_fixtures.py` and `examples/07_metal.ipynb` is a hand-built regression.

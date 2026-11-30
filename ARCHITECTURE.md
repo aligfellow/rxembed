@@ -79,12 +79,10 @@ The foundations `graph`, `stereo` and `utils` sit flat at the top. Each folder i
 before it: `geometry`, `metal`, `identity` and `engine` form the core (NumPy and RDKit), `perception` adds xyzgraph and
 NetworkX, `workflow` the optional extras, and `api` and `ensemble` compose them.
 
-`metal/sphere.LigandFacts` retains one `metal/stereo.SiteSymmetry` per ligand-site set. Coarse labels and chelate
-relations filter candidates; the complete labelled graph decides equivalent assignments, canonical frames and
-handedness. `metal/polyhedra` supplies the geometric frame groups; the foundation `stereo` owns native CX stereo
-encoding.
-`metal/orientation` owns donor typing and plane requirements; `engine/seeding` restores the native donor
-carriers needed by DG, and `workflow/geom_check` consumes the same typing when it judges planes.
+`metal/sphere.LigandFacts` caches `metal/stereo.SiteSymmetry` for each ligand-site set. Enumeration, canonical
+naming, handedness and coembedding use its graph comparison. `metal/polyhedra` supplies template rotations, and
+the foundation `stereo` encodes native CX stereo. `metal/orientation` supplies donor typing to seeding and geometry
+checks.
 
 ## Open gaps
 

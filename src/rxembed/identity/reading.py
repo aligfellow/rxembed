@@ -427,11 +427,7 @@ def cxsmiles(mol):
 
 
 class CoordinationShape(TypedDict):
-    """Hold the observed shape fits of one centre, with dimensionless residuals (lower is better).
-
-    `residuals` gives the preferred shape first and then the runner-up when available. `status` flags an
-    approximate ranking, a distorted sphere or a near tie, in that order. A clear reading fits its template.
-    """
+    """Describe a metal sphere with dimensionless fit residuals and a status."""
 
     residuals: dict[str, float]
     status: Literal["clear", "borderline", "distorted", "approximate"]
@@ -442,7 +438,7 @@ def metal_shapes(mol, conf_id=-1) -> dict[int, CoordinationShape | None]:
 
     The drawn metal-donor bonds define each sphere, with a haptic face counted as one site. Rank the occupied sites
     from the coordinates alone. An unreadable sphere or a missing template gives None, and no bound metals gives {}.
-    The graph must satisfy rxembed's donor model. A direct metal-metal bond raises ValueError.
+    A graph with donor spheres must satisfy rxembed's donor model, which rejects direct metal-metal bonds.
     """
     require_mol(mol, "rx.metal_shapes", geometry=True)
     if not is_index(conf_id):

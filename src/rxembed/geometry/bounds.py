@@ -452,24 +452,15 @@ def _bounds_constraints(cons, params):
     )
 
 
-def _without_conflicting_linearity(mol, params, bm):
-    """Suppress native collinearity flags in a helper graph where the original bounds forbid linearity.
+def _linearity_compatible_graph(mol, bounds, paths):
+    """Return a helper graph where distance bounds override conflicting native linearity.
 
-    Lower the affected bond orders only in this RDKit view, retaining its hybridisations and supplying the original
-    bounds, including bond lengths. This removes the flagged angle terms at both ends of a bond while preserving
-    native plane and torsion terms. The chemical graph is untouched.
+    Lowering a bond order removes the angle flags at both ends. Keep hydrogen counts and hybridisation so native
+    plane and torsion terms survive. The caller supplies the original bounds, including bond lengths.
     """
-    paths = [
-        (atoms, order, lowered)
-        for query, order, lowered in _LINEAR_PATHS
-        for atoms in mol.GetSubstructMatches(query, maxMatches=0)
-    ]
-    if not paths:
-        return mol
-    bm = bounds_matrix(mol, params) if bm is None else bm
     changes = {}
     for (i, j, k), order, lowered in paths:
-        windows = [(bm[max(a, b), min(a, b)], bm[min(a, b), max(a, b)]) for a, b in ((i, j), (j, k), (i, k))]
+        windows = [(bounds[max(a, b), min(a, b)], bounds[min(a, b), max(a, b)]) for a, b in ((i, j), (j, k), (i, k))]
         if any(not 0 < lo <= hi or not math.isfinite(hi) for lo, hi in windows):
             continue
         angles = triangle_angles(*windows)
@@ -490,7 +481,6 @@ def _without_conflicting_linearity(mol, params, bm):
         bond.SetBondType(order)
     work = rw.GetMol()
     work.UpdatePropertyCache(strict=False)
-    params.SetBoundsMat(bm)
     logger.debug("DG: bounds replace native collinearity on bond(s) %s", sorted(changes))
     return work
 
@@ -573,11 +563,20 @@ def _embed_batch(mol, n, params, *, model, bounds=None):
     ids = _seed_phases(mol, n, params, fallback=model.native is None)
     if ids or model.native is not None or model.knowledge is not None:
         return ids
-    work = _without_conflicting_linearity(mol, params, bounds)
+    paths = [
+        (atoms, order, lowered)
+        for query, order, lowered in _LINEAR_PATHS
+        for atoms in mol.GetSubstructMatches(query, maxMatches=0)
+    ]
+    if not paths:
+        return ids
+    bounds = bounds_matrix(mol, params) if bounds is None else bounds
+    work = _linearity_compatible_graph(mol, bounds, paths)
     if work is mol:
         return ids
     for name, value in previous.items():
         setattr(params, name, value)
+    params.SetBoundsMat(bounds)
     logger.info("DG: no native seeds; retrying a helper graph compatible with the bounds")
     ids = _seed_phases(work, n, params, fallback=True)
     _bring_real_confs(mol, work, ids)

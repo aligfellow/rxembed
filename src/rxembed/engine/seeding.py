@@ -111,15 +111,15 @@ def _geometry_donor_bonds(mol, species):
     """
     edges = donor_bonds(species.mol)
     sites = Counter(donor for donor, _metal in edges)
-    single = [
+    eligible = [
         (donor, metal)
         for donor, metal in edges
         if sites[donor] == 1 and not any(nb.GetIdx() in sites for nb in mol.GetAtomWithIdx(donor).GetNeighbors())
     ]
-    terminal = {donor for donor, _metal in single if ligand_degree(mol.GetAtomWithIdx(donor)) == 1}
+    terminal = {donor for donor, _metal in eligible if ligand_degree(mol.GetAtomWithIdx(donor)) == 1}
     hyb = stripped_hybridisation(mol) if terminal else {}
     carried = []
-    for donor, metal in single:
+    for donor, metal in eligible:
         atom = mol.GetAtomWithIdx(donor)
         if (donor in terminal and hyb.get(donor) == Chem.HybridizationType.SP) or (
             atom.GetAtomicNum() == CARBON_Z

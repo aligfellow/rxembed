@@ -291,21 +291,16 @@ def distinct_vertex_orderings(problem, perms=None, *, retained=None, max_arrange
     frag = frag_map(mol)  # same ligand = same fragment
     limit = MAX_ARRANGEMENTS if max_arrangements is None else int(max_arrangements)
     tethered = has_tether(donors, frag, haptic)
+    independent = perms is None and not tethered and VACANT not in donors and not haptic
     classes = problem.classes
-    if perms is None and not tethered and VACANT not in donors and not haptic:
+    if independent:
         # Candidate labels must prove independent interchangeability; coarse ranks leave E/Z to the exact key.
         classes = {
             donor: (label, problem.symmetry.key(donors, [int(site == donor) for site in donors]))
             for donor, label in classes.items()
         }
     # Separate equivalent monodentates have one arrangement in every geometry, so skip the factorial pool.
-    if (
-        perms is None
-        and VACANT not in donors
-        and not haptic
-        and len(set(classes.values())) == 1
-        and len({frag[donor] for donor in donors}) == len(donors)
-    ):
+    if independent and len(set(classes.values())) == 1:
         return [tuple(range(len(donors)))]
     template = tuple(map(tuple, dirs))
     rotations = point_group(template)[0]
@@ -313,7 +308,7 @@ def distinct_vertex_orderings(problem, perms=None, *, retained=None, max_arrange
     if perms is None and not tethered and VACANT not in donors and len(set(classes.values())) == len(donors):
         _check_assignment_cap(geometry, [1] * len(donors), rotations, limit)
         perms = isomer_permutations(geometry)
-    elif perms is None and not tethered and VACANT not in donors and not haptic:
+    elif independent:
         _check_assignment_cap(geometry, list(Counter(classes[d] for d in donors).values()), rotations, limit)
         perms = itertools.chain((tuple(range(len(donors))),), _class_orders(donors, classes))
     elif perms is None:
