@@ -634,6 +634,13 @@ def test_metal_shapes_reads_the_selected_conformer():
     assert rx.metal_shapes(sphere, cid) == {centre.atom: None}
 
 
+def test_metal_shapes_requires_an_integer_conformer_id():
+    _iso, sphere = _cadmium_near_tie()
+    for invalid in (0.8, "0", True):
+        with pytest.raises(TypeError, match="conf_id must be an integer"):
+            rx.metal_shapes(sphere, invalid)
+
+
 def test_metal_shapes_reads_haptic_faces_as_sites():
     """The four diene carbons fill one vertex opposite the three carbonyl sites."""
     mol = _embedded(ISOPRENE_FE_CO3)

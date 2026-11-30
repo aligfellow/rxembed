@@ -16,7 +16,7 @@ from typing import Literal, TypedDict
 import numpy as np
 from rdkit import Chem
 
-from rxembed.geometry.constraints import Resolved, resolve_atom, resolve_core, substruct_matches
+from rxembed.geometry.constraints import Resolved, is_index, resolve_atom, resolve_core, substruct_matches
 from rxembed.graph import bound_metals, metal_indices
 from rxembed.identity.arrangements import enumerate_isomers
 from rxembed.identity.smiles_io import (
@@ -442,8 +442,11 @@ def metal_shapes(mol, conf_id=-1) -> dict[int, CoordinationShape | None]:
 
     The drawn metal-donor bonds define each sphere, with a haptic face counted as one site. Rank the occupied sites
     from the coordinates alone. An unreadable sphere or a missing template gives None, and no bound metals gives {}.
+    The graph must satisfy rxembed's donor model. A direct metal-metal bond raises ValueError.
     """
     require_mol(mol, "rx.metal_shapes", geometry=True)
+    if not is_index(conf_id):
+        raise TypeError("conf_id must be an integer conformer ID; use -1 for the first conformer")
     one = without_zero_bonds(Chem.Mol(mol, False, mol.GetConformer(int(conf_id)).GetId()))
     if not (metals := bound_metals(one)):
         return {}
