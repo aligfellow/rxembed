@@ -103,12 +103,12 @@ def isomers(
 
     `reference` ranks the species against a reaction partner of the same atoms, a SMILES or Mol with its metal
     arrangement specified, paired as `rx.coembed` pairs endpoints. A metal whose neighbours and sites stay keeps the
-    reference's arrangement (`species.retold_centres`); one whose bonds change takes the polyhedra its kept sites fit
-    best, unless `geometry` names one. Point hands and double bonds carry over as `stereo.kept_stereo` reads them;
-    specify atropisomer hands on the source. The species come least
-    motion first (`coembed.follow`), each `scores` entry the changing bonds' bound conflict in Å, the sites that move
-    and the RMS shift of the shared ones; equal scores are branches the reference leaves open. `center` and
-    ``stereo='invert'`` are refused, and so is a reference no species follows.
+    reference's arrangement (`species.retold_centres`); otherwise it takes the polyhedra its kept sites fit best,
+    unless `geometry` names one. Point hands and double bonds carry over as `stereo.kept_stereo` reads them;
+    specify atropisomer hands on the source. The species come least motion first (`coembed.follow`), each `scores`
+    entry the changing bonds' bound conflict in Å, the sites that move and the RMS shift of the shared ones; equal
+    scores are branches the reference leaves open. `center` and ``stereo='invert'`` are refused, and so is a reference
+    no species follows.
     """
     mol = _mol_from_source(source, "rx.isomers")
     held = ()

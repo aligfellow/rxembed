@@ -29,19 +29,19 @@ Each pair is the fixtures result then the tmQMg sample:
 Every figure stacks fail (maroon) on top of pass (teal); fail covers a failure at any stage, and a
 timeout.
 
-![fixtures time](docs/fixtures_time.png) ![tmQMg sample time](docs/tmqmg_time.png)
+![fixtures time](figures/fixtures_time.png) ![tmQMg sample time](figures/tmqmg_time.png)
 Seconds per structure.
 
-![fixtures by metal](docs/fixtures_by_metal.png) ![tmQMg sample by metal](docs/tmqmg_by_metal.png)
+![fixtures by metal](figures/fixtures_by_metal.png) ![tmQMg sample by metal](figures/tmqmg_by_metal.png)
 Counts per metal.
 
-![fixtures core RMSD](docs/fixtures_core_rmsd.png) ![tmQMg sample core RMSD](docs/tmqmg_core_rmsd.png)
+![fixtures core RMSD](figures/fixtures_core_rmsd.png) ![tmQMg sample core RMSD](figures/tmqmg_core_rmsd.png)
 Metal-core RMSD between the input and the fresh embed.
 
-![fixtures by class](docs/fixtures_by_class.png) ![tmQMg sample by class](docs/tmqmg_by_class.png)
+![fixtures by class](figures/fixtures_by_class.png) ![tmQMg sample by class](figures/tmqmg_by_class.png)
 Pass rate by stereo kind, denticity (kappa) and hapticity (eta) class.
 
-![tmQMg sample coverage](docs/tmqmg_coverage.png)
+![tmQMg sample coverage](figures/tmqmg_coverage.png)
 The sample's fingerprint coverage against the full in-scope tmQMg population (grey, counts only); the
 sample bar beside it stacks fail on pass by the same category.
 
