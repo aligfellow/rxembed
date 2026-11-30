@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 from rdkit import Chem
 from rdkit.Geometry import Point3D
@@ -22,6 +24,39 @@ SURROGATE_SANITIZE = (
     ^ Chem.SanitizeFlags.SANITIZE_FINDRADICALS
 )
 _MIN_STEREO_NEIGHBOURS = 3  # a tetrahedral stereocentre needs >=3 neighbours, implicit H included (else ETKDG raises)
+
+
+class Reduced(NamedTuple):
+    """Hold a hydrogen-reduced Mol and where each kept atom moved."""
+
+    mol: Chem.Mol
+    at: dict  # old atom index -> new
+
+
+def remove_routine_hydrogens(mol, keep=()):
+    """Return `mol` `Reduced` by its routine hydrogens; `keep` hydrogens stay explicit."""
+    out, keep = Chem.Mol(mol), set(keep)
+    for atom in out.GetAtoms():
+        atom.SetIntProp("_rxembedOriginalIndex", atom.GetIdx())
+        if atom.GetIdx() in keep and atom.GetAtomicNum() == 1 and not atom.GetIsotope():
+            atom.SetBoolProp("_rxembedCoordinationH", True)
+            atom.SetIsotope(1)
+    params = Chem.RemoveHsParameters()
+    params.removeDegreeZero = True
+    params.removeDefiningBondStereo = True
+    params.removeMapped = False  # as `parse_smiles`
+    params.updateExplicitCount = True
+    params.showWarnings = False  # protected donor hydrides are deliberately isotope-marked and retained
+    out = Chem.RemoveHs(out, params, sanitize=False)
+    at = {}
+    for atom in out.GetAtoms():
+        at[atom.GetIntProp("_rxembedOriginalIndex")] = atom.GetIdx()
+        atom.ClearProp("_rxembedOriginalIndex")
+        if atom.HasProp("_rxembedCoordinationH"):
+            atom.SetIsotope(0)
+            atom.ClearProp("_rxembedCoordinationH")
+    out.UpdatePropertyCache(strict=False)
+    return Reduced(out, at)
 
 
 def metal_indices(mol):

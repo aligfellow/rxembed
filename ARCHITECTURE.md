@@ -50,7 +50,7 @@ flowchart TD
 ```
 
 - Enumeration gives species, not conformers, after symmetry and feasibility screens.
-- Preparation compiles twice, because the soft contacts it keeps change which donors are independent.
+- Preparation recompiles around retained soft contacts when they change which donors are independent.
 - Recovery never changes the `Constraints` or the gates; a required failure raises and a permitted one keeps its
   reason.
 - Conformer search (`mc`) re-enters relaxation, acceptance and selection under the same species.
@@ -83,7 +83,7 @@ NetworkX, `workflow` the optional extras, and `api` and `ensemble` compose them.
 `metal/sphere.LigandFacts` caches `metal/stereo.SiteSymmetry` for each ligand-site set. Enumeration, canonical
 naming, handedness and coembedding use its graph comparison. `metal/polyhedra` supplies template rotations, and
 the foundation `stereo` encodes native CX stereo. `metal/orientation` supplies donor typing to seeding and geometry
-checks.
+checks; sphere compilation shares the ligand view, typing and bounds through `LigandFacts`.
 
 ## Open gaps
 

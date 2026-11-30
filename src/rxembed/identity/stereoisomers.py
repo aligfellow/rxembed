@@ -127,6 +127,16 @@ class StereoRequest:
 DEFAULT_STEREO = StereoRequest.parse(None)
 
 
+def require_absolute_stereo(mol):
+    """Reject relative metal species before their enhanced groups can be lost during interpretation."""
+    if metal_indices(mol) and any(
+        group.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE for group in mol.GetStereoGroups()
+    ):
+        raise ValueError(
+            "metal species require absolute stereo; resolve enhanced stereo groups to absolute configurations"
+        )
+
+
 def _lock_double_bond(work, fb):
     """Pin locked double bond `fb` of `work` to an arbitrary hand so RDKit skips it; return whether it could."""
     a, c = tuple(fb)

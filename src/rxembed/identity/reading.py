@@ -56,7 +56,13 @@ from rxembed.identity.species import (
     takes_shape,
     without_conformers,
 )
-from rxembed.identity.stereoisomers import DEFAULT_STEREO, StereoRequest, ligand_variants, unassigned_centres
+from rxembed.identity.stereoisomers import (
+    DEFAULT_STEREO,
+    StereoRequest,
+    ligand_variants,
+    require_absolute_stereo,
+    unassigned_centres,
+)
 from rxembed.metal.centres import (
     Centre,
     canonical_metal_graph,
@@ -94,6 +100,7 @@ def read(mol):
     Only specified elements count: unassigned ligand stereo and metals without notes specify nothing. The metal graph is
     rebuilt for this conformer, since its canonical form depends on it.
     """
+    require_absolute_stereo(mol)
     mol = canonical_metal_graph(mol)
     if not mol.GetNumConformers():
         species = Species(mol=mol, stereo=defined_stereo_label(mol, metal_indices(mol)))

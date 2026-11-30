@@ -71,7 +71,7 @@ def test_ring_hinges_require_no_pyramidal_atom_inside_the_ligand_path():
         metal = facts.donor_bonds[0][1]
         donors = {donor for donor, centre in facts.donor_bonds if centre == metal}
 
-        assert len(orientation.ring_hinge(facts.mol, metal, donors)) == count, smiles
+        assert len(orientation.ring_hinge(facts, metal, donors)) == count, smiles
 
 
 def test_each_donor_class_is_walled_and_held_in_its_plane():
@@ -88,13 +88,13 @@ def test_each_donor_class_is_walled_and_held_in_its_plane():
         metal = next(m for d, m in one.donor_bonds if d == donor)
         donors = {d for d, m in one.donor_bonds if m == metal}
         hyb = one.hybridisation
-        walls = orientation.orient_donor(one.mol, metal, donor, donors, hyb=hyb, metals=one.bound[donor])
+        walls = orientation.orient_donor(one, metal, donor, donors)
         caps = orientation.coplanar_donor(one.mol, metal, donor, donors, hyb=hyb)
         found[name, donor] = (hyb.get(donor), {key[2] for key in walls}, [row.kind for row in caps])
         windows[name, donor] = set(walls.values())
     hinges = {}
     for name, one in facts.items():
-        rows = orientation.ring_hinge(one.mol, one.donor_bonds[0][1], {d for d, _m in one.donor_bonds})
+        rows = orientation.ring_hinge(one, one.donor_bonds[0][1], {d for d, _m in one.donor_bonds})
         hinges[name] = [row.atoms for row in rows]
 
     assert found == DONORS
@@ -116,7 +116,7 @@ def test_each_donor_class_is_walled_and_held_in_its_plane():
     assert axes == (None, None)
     mol, metal, amine, walled = _tertiary_amine_palladium()
     donors = {n.GetIdx() for n in mol.GetAtomWithIdx(metal).GetNeighbors()}
-    assert {key[2] for key in orientation.orient_donor(mol, metal, amine, donors)} == walled
+    assert {key[2] for key in orientation.orient_donor(LigandFacts(mol), metal, amine, donors)} == walled
 
 
 def test_embedded_donor_relaxes_inside_its_walls_and_caps():

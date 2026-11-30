@@ -9,12 +9,11 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass
 from functools import cached_property, partial
-from typing import NamedTuple
 
 import numpy as np
 from rdkit import Chem
 
-from rxembed.graph import COORDINATION_METALS, ETA2, frag_map, ligand_graph, torsion_path
+from rxembed.graph import COORDINATION_METALS, ETA2, frag_map, ligand_graph, remove_routine_hydrogens, torsion_path
 from rxembed.metal.centres import vertex_atom
 from rxembed.metal.polyhedra import DELTA, LAMBDA, VACANT, handedness, least_frames, slot_form, vertex_dirs
 from rxembed.stereo import ATROP_STEREO, apply_encoded_bond_stereo, canonical_cx_key, clear_ez
@@ -35,39 +34,6 @@ class DonorRole:
     donor: int
     metal: int
     atomic_num: int
-
-
-class Reduced(NamedTuple):
-    """Hold a hydrogen-reduced Mol and where each kept atom moved."""
-
-    mol: Chem.Mol
-    at: dict  # old atom index -> new
-
-
-def remove_routine_hydrogens(mol, keep=()):
-    """Return `mol` `Reduced` by its routine hydrogens; `keep` hydrogens stay explicit."""
-    out, keep = Chem.Mol(mol), set(keep)
-    for atom in out.GetAtoms():
-        atom.SetIntProp("_rxembedOriginalIndex", atom.GetIdx())
-        if atom.GetIdx() in keep and atom.GetAtomicNum() == 1 and not atom.GetIsotope():
-            atom.SetBoolProp("_rxembedCoordinationH", True)
-            atom.SetIsotope(1)
-    params = Chem.RemoveHsParameters()
-    params.removeDegreeZero = True
-    params.removeDefiningBondStereo = True
-    params.removeMapped = False  # as `parse_smiles`
-    params.updateExplicitCount = True
-    params.showWarnings = False  # protected donor hydrides are deliberately isotope-marked and retained
-    out = Chem.RemoveHs(out, params, sanitize=False)
-    at = {}
-    for atom in out.GetAtoms():
-        at[atom.GetIntProp("_rxembedOriginalIndex")] = atom.GetIdx()
-        atom.ClearProp("_rxembedOriginalIndex")
-        if atom.HasProp("_rxembedCoordinationH"):
-            atom.SetIsotope(0)
-            atom.ClearProp("_rxembedCoordinationH")
-    out.UpdatePropertyCache(strict=False)
-    return Reduced(out, at)
 
 
 def _terminal_chalcogen_bond(bond):
@@ -152,7 +118,6 @@ def _site_graph(mol, sites, haptic, coordination):
         atom.SetAtomicNum(role.atomic_num)
         # formal charge stays out, as in _root_classes: redox only moves charge between metal and ligand
         atom.SetFormalCharge(0)
-        atom.SetIsotope(1000)
         if rw.GetBondBetweenAtoms(role.donor, role.metal) is None:
             rw.AddBond(role.donor, role.metal, Chem.BondType.ZERO)
     work = rw.GetMol()

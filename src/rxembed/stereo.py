@@ -168,44 +168,56 @@ def ligand_misses(specified, observed, specified_mol, observed_mol):
     return tuple(misses)
 
 
-def _stereo_key(side, points, pairs):
-    """Return a copy of `side` stating only the points and double bonds compared, its dative bonds single."""
+def _matching_graph(side, points=None, pairs=None):
+    """Prepare a native matching graph with exact atom identities and only the selected stereo."""
     key = Chem.RWMol(side)
     key.RemoveAllConformers()
-    key.ClearComputedProps()  # props left by earlier perception can make one species write two SMILES
+    if encoded_bond_stereo(side):
+        graph = StereoGraph(side, metal_indices(side))
+        work = graph.work
+        graph.apply_bond_stereo(key, work, [bond.GetIdx() for bond in work.GetBonds()])
+    key.ClearComputedProps()
+    # Native substructure matching ignores attached H counts and permits dummy/isotope wildcards.
     for atom in key.GetAtoms():
-        if atom.GetIdx() not in points:
+        identity = (
+            atom.GetAtomicNum(),
+            atom.GetIsotope(),
+            atom.GetFormalCharge(),
+            atom.GetNumRadicalElectrons(),
+            atom.GetTotalNumHs(),
+            atom.GetIsAromatic(),
+            atom.GetAtomMapNum(),
+        )
+        atom.SetProp("_rxembedMatch", str(identity))
+        if points is not None and atom.GetIdx() not in points:
             atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
     for bond in key.GetBonds():
-        if frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())) not in pairs:
+        if pairs is not None and frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())) not in pairs:
             bond.SetStereo(Chem.BondStereo.STEREONONE)
         bond.SetBondDir(Chem.BondDir.NONE)
-        if bond.GetBondType() == Chem.BondType.DATIVE:
-            bond.SetBondType(Chem.BondType.SINGLE)  # RDKit writes no hand on a dative donor
-    Chem.SetDoubleBondNeighborDirections(key)  # with its props cleared, the SMILES writer reads E/Z from directions
+    key.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(key)
     return key
 
 
 def stereo_symmetry(specified_mol, observed_mol, specified):
-    """Return the `Chem.RenumberAtoms` order that moves `specified` on `specified_mol` onto `observed_mol`, or None.
+    """Return the atom order mapping specified stereo onto observed stereo by graph symmetry, or None.
 
-    `observed_mol` carries the tags its conformer shows. Each side is written as canonical SMILES of the stereo
-    compared, so equal strings pair the atoms by output position: a graph symmetry with charges, isotopes, hydrogens and
-    maps.
+    Native matching retains all observed stereo while constraining only what was specified. Atom maps are labels
+    that a permitted symmetry must preserve. The caller rechecks the complete species after moving it.
     """
-    points = {
-        idx
-        for idx in specified.points
-        if {specified_mol.GetAtomWithIdx(idx).GetChiralTag(), observed_mol.GetAtomWithIdx(idx).GetChiralTag()}
-        <= TETRAHEDRAL_TAGS
-    }
-    keys = [_stereo_key(side, points, specified.bonds.keys()) for side in (specified_mol, observed_mol)]
-    if len({Chem.MolToSmiles(key) for key in keys}) != 1:
+    points = {idx for idx in specified.points if specified_mol.GetAtomWithIdx(idx).GetChiralTag() in TETRAHEDRAL_TAGS}
+    query = _matching_graph(specified_mol, points, specified.bonds)
+    target = _matching_graph(observed_mol)
+    params = Chem.SubstructMatchParameters()
+    params.useChirality = True
+    params.atomProperties = ["_rxembedMatch"]
+    match = target.GetSubstructMatch(query, params)
+    if not match:
         return None
-    written, read = (key.GetPropsAsDict(True, True)["_smilesAtomOutputOrder"] for key in keys)
-    order = [0] * specified_mol.GetNumAtoms()
-    for specified_atom, observed_atom in zip(written, read, strict=True):
-        order[observed_atom] = specified_atom
+    order = [0] * len(match)
+    for source, dest in enumerate(match):
+        order[dest] = source
     return order
 
 
@@ -253,7 +265,7 @@ def bond_references(mol, element):
 
 
 def apply_encoded_bond_stereo(mol):
-    """Apply CX-encoded E/Z against the references RDKit perceives, verifying each code by CIP.
+    """Restore missing native E/Z against RDKit references, verifying each restored code by CIP.
 
     E is TRANS only relative to the CIP-leading substituents, so a code set against arbitrary neighbours can land
     as the other isomer.
@@ -267,6 +279,8 @@ def apply_encoded_bond_stereo(mol):
         if element is None:
             raise ValueError(f"could not restore CX E/Z on bond {tuple(sorted(pair))}")
         bond = mol.GetBondWithIdx(element.centeredOn)
+        if bond.GetStereo() in EZ_RELATION:
+            continue  # defined_stereo_label validates existing tags after restoring the real metal references
         left, right = bond_references(mol, element)
         if left is None or right is None or left == right:
             raise ValueError(f"could not restore CX E/Z references on bond {tuple(sorted(pair))}")
@@ -894,7 +908,7 @@ def clear_ez(mol, pairs=None):
     changed = any(bond.GetStereo() != Chem.BondStereo.STEREONONE for bond in selected)
     for bond in selected:
         bond.SetStereo(Chem.BondStereo.STEREONONE)
-    for begin, end in ((bond.GetBeginAtom(), bond.GetEndAtom()) for bond in selected if pairs is not None):
+    for begin, end in ((bond.GetBeginAtom(), bond.GetEndAtom()) for bond in selected):
         for name in begin.GetPropNames(includePrivate=True, includeComputed=False):
             if _RX_EZ_PROP.fullmatch(name) and end.HasProp(name):
                 changed = True
@@ -1059,6 +1073,9 @@ class StereoGraph:
         mol, exclude = self.mol, self.metals
         mol = without_zero_bonds(mol)
         if not exclude:
+            if encoded_bond_stereo(mol):
+                mol = Chem.Mol(mol)
+                apply_encoded_bond_stereo(mol)
             return mol, {}
         # cut each metal first: a donor is a stereocentre only while bound, a hand the surrogate cannot hold
         cap_to_metal = {}

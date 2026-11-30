@@ -169,6 +169,8 @@ ligand stereo the reaction makes is left to the shared seed.
 
 ### Stereo
 
+Metal species require absolute configurations; resolve enhanced OR/AND stereo groups before passing them.
+
 `stereo=` on `rx.isomers` controls point R/S, E/Z, atropisomer M/P and bound-donor hands:
 
 | `stereo=` | effect |

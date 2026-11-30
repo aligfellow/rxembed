@@ -805,3 +805,40 @@ def test_reading_refuses_a_request_naming_no_one_species():
     ):
         with pytest.raises(ValueError, match=message):
             call()
+
+
+def test_partial_stereo_follows_equivalent_fragments():
+    point = embedded("C[C@H](O)F.C[C@H](O)F", seed=42)
+    pos = point.GetConformer().GetPositions()
+    pos[list(Chem.GetMolFrags(point)[0]), 2] = 0  # the first fragment shows no measurable hand
+    point.GetConformer().SetPositions(pos)
+    Chem.RemoveStereochemistry(point)
+    for text, geometry in (
+        ("C/C=C/C.CC=CC", embedded("C/C=C\\C.C/C=C/C", seed=42)),
+        ("C[C@H](O)F.CC(O)F", point),
+    ):
+        partial = _carrying(Chem.AddHs(rx.parse_smiles(text)), geometry)
+        assert rx.identity(partial) == rx.identity(geometry)
+
+
+def test_stereo_matching_exchanges_fully_substituted_haptic_ligands():
+    text = "C[C]1(Cl)=[C](C)(Cl)->[Pt+2]<-12(<-[F-])(<-[Br-])<-[C](C)(Cl)=[C]->2(C)Cl |c:12,t:2|"
+    mol = rx.parse_smiles(text)
+    positions = np.zeros((mol.GetNumAtoms(), 3))
+    positions[[7, 8]] = [(0, 2.1, 0), (0, -2.4, 0)]
+    for ends, x, signs in (((1, 3), 2, (1, -1)), ((9, 12), -2, (1, 1))):
+        for atom, y, sign in zip(ends, (0.67, -0.67), signs, strict=True):
+            positions[atom] = (x, y, 0)
+            for neighbour in mol.GetAtomWithIdx(atom).GetNeighbors():
+                if neighbour.GetIdx() not in (*ends, 6):
+                    z = sign if neighbour.GetAtomicNum() == 17 else -sign
+                    positions[neighbour.GetIdx()] = (x, y + np.sign(y) * 0.8, z * 1.35)
+    mol = placed(mol, positions)
+    swapped = _moved(mol, zip((0, 1, 2, 3, 4, 5), (10, 9, 11, 12, 13, 14), strict=True))
+    assert rx.identity(swapped) == rx.identity(mol)
+
+
+def test_stereo_matching_preserves_attached_hydrogen_locations():
+    mol = Chem.RemoveHs(embedded("C[C@H](F)c1c(C)[nH]nc1.C[C@@H](F)c1c(C)n[nH]c1", seed=42))
+    with pytest.raises(ValueError, match="specified stereo disagree"):
+        rx.cxsmiles(_mirrored(mol))

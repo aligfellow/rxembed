@@ -300,6 +300,7 @@ def test_clear_ez_clears_selected_ez_and_says_if_any_changed():
         (Chem.MolFromSmiles("CC=CC"), None, False, set()),
         (Chem.MolFromSmiles("C/C=C/C"), set(), False, {butene}),
         (_cx_ez("CC=CC"), {butene}, True, set()),
+        (_cx_ez("CC=CC"), None, True, set()),
         (Chem.MolFromSmiles("C/C=C/C=C/C"), {butene}, True, hexadiene - {butene}),
     ):
         found = stereo.clear_ez(mol, pairs), stereo.StereoGraph(mol).specified_ez
