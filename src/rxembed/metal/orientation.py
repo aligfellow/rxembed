@@ -11,7 +11,6 @@ import math
 
 from rdkit import Chem
 
-from rxembed.geometry.bounds import bounds_matrix
 from rxembed.geometry.constraints import CoplanarRow
 from rxembed.graph import (
     COORDINATION_METALS,
@@ -109,7 +108,7 @@ def _pi_hybridisation(atom) -> Chem.HybridizationType | None:
     return Chem.HybridizationType.SP3
 
 
-def _stripped_graph(mol):
+def stripped_graph(mol):
     """Return the sanitised metal-free ligand graph of `mol`, where hybridisation and conjugation are read.
 
     Stripping first makes covalent and dative input read alike: RDKit skips a dative bond but not a covalent metal bond.
@@ -126,6 +125,11 @@ def _stripped_graph(mol):
 
 
 def stripped_hybridisation(mol, bound=None) -> dict[int, Chem.HybridizationType]:
+    """Prepare a metal-free ligand graph and read its hybridisation classes."""
+    return ligand_hybridisation(stripped_graph(mol), bound)
+
+
+def ligand_hybridisation(stripped, bound=None) -> dict[int, Chem.HybridizationType]:
     """Return ``{atom: hybridisation}`` on the metal-stripped graph where RDKit's typer and the pi count agree.
 
     An atom is left untyped, so never judged, where they disagree or it is hypervalent for its class: abstaining beats a
@@ -141,7 +145,6 @@ def stripped_hybridisation(mol, bound=None) -> dict[int, Chem.HybridizationType]
     donor's metal count, so stripped and bonded graphs type a donor alike.
     """
     bound = {} if bound is None else bound
-    stripped = _stripped_graph(mol)
     out: dict[int, Chem.HybridizationType] = {}
     for a in stripped.GetAtoms():
         rdkit_h, pi_h = a.GetHybridization(), _pi_hybridisation(a)
@@ -173,11 +176,7 @@ def stripped_hybridisation(mol, bound=None) -> dict[int, Chem.HybridizationType]
 
 
 def pyramidal_atoms(mol, hyb=None) -> set[int]:
-    """Return sp3 atoms with at least three ligand sigma neighbours, including hydrogens.
-
-    Conjugation and aromatic flags do not impose a plane through such an atom, as in phospholes:
-    https://doi.org/10.1021/ja970463d. Use the shared ligand typing rather than the unstripped RDKit flags.
-    """
+    """Return pyramidal atoms from the shared ligand typing, counting hydrogens as sigma neighbours."""
     hyb = stripped_hybridisation(mol) if hyb is None else hyb
     return {
         atom.GetIdx()
@@ -251,10 +250,9 @@ def _heavy_substituent_count(mol, atom_idx):
     )
 
 
-def _centred_sp2_window(mol, donor, neighbours):
+def _centred_sp2_window(matrix, donor, neighbours):
     """Centre a free donor on the external bisector of RDKit's graph-derived ligand angle."""
     left, right = neighbours
-    matrix = bounds_matrix(mol)
     a, b, c = (0.5 * (matrix[i, j] + matrix[j, i]) for i, j in ((left, donor), (right, donor), (left, right)))
     cosine = (a * a + b * b - c * c) / (2.0 * a * b)
     internal = math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
@@ -262,7 +260,7 @@ def _centred_sp2_window(mol, donor, neighbours):
     return centre - _CENTRED_PAD, min(180.0, centre + _CENTRED_PAD)
 
 
-def orient_donor(mol, metal, d, donor_set, *, hyb=None, stripped=None, metals=1):
+def orient_donor(facts, metal, d, donor_set):
     """Return the walls holding every donor substituent, heavy or proton, off the metal: the M-D-X bend lost.
 
     One flat-bottomed angle wall per substituent, by the donor's (element, hyb) class, biasing both the bounds and the
@@ -271,11 +269,11 @@ def orient_donor(mol, metal, d, donor_set, *, hyb=None, stripped=None, metals=1)
     none. A free C or N sp2 donor with two heavy neighbours and no backbone to another donor centres its window on the
     ligand's own bisector.
     """
-    hyb = stripped_hybridisation(mol) if hyb is None else hyb
+    mol, hyb, stripped = facts.mol, facts.hybridisation, facts.stripped
     a = mol.GetAtomWithIdx(d)
     cls = (a.GetSymbol(), hyb.get(d))
     window = _ORIENT_WALL.get(cls)
-    heavy = donation_axis(mol, d, donor_set, hyb=hyb, metals=metals, stripped=stripped) if window else None
+    heavy = donation_axis(mol, d, donor_set, hyb=hyb, metals=facts.bound[d], stripped=stripped) if window else None
     if heavy is None:  # uncalibrated, or no donation axis (hydride, bridge, haptic face, nonterminal sp)
         return {}
     ligand = [
@@ -286,7 +284,7 @@ def orient_donor(mol, metal, d, donor_set, *, hyb=None, stripped=None, metals=1)
         and len(ligand) == 2  # noqa: PLR2004  the centred window's math needs exactly two neighbours
         and not _backbone_targets(mol, d, donor_set, stripped=stripped)  # a chelate already pins the axis
     ):
-        window = _centred_sp2_window(mol, d, ligand)
+        window = _centred_sp2_window(facts.bounds, d, ligand)
     heavy = set(heavy)
     return {  # neighbour order, so the walls reach the FF in a stable order
         (metal, d, nb.GetIdx()): window
@@ -332,7 +330,7 @@ def coplanar_donor(mol, metal, d, donor_set, *, hyb):
     return []
 
 
-def ring_hinge(mol, metal, donor_set, *, hyb=None):
+def ring_hinge(facts, metal, donor_set):
     """Return rows holding the metal in the plane of a small, fully conjugated chelate ring.
 
     The metal-free D...D' path must conjugate with no pyramidal internal atom. The terminal donor's hybridisation
@@ -341,8 +339,8 @@ def ring_hinge(mol, metal, donor_set, *, hyb=None):
     the D-D' diagonal, with M and X on opposite sides. D' is a co-donor, so no DG angle bound applies, only the FF
     torsion.
     """
-    stripped = _stripped_graph(mol)
-    pyramidal = pyramidal_atoms(stripped, hyb)
+    stripped = facts.stripped
+    pyramidal = pyramidal_atoms(stripped, facts.hybridisation)
     donors = sorted(donor_set)
     rows = []
     for i, d in enumerate(donors):

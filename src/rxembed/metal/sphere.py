@@ -24,7 +24,7 @@ from rxembed.geometry.constraints import (
     structural_dihedral_owned,
 )
 from rxembed.geometry.mechanisms import law_of_cosines, opposite_angle, triangle_angles
-from rxembed.graph import ETA2, frag_map, haptic_sites, ligand_graph
+from rxembed.graph import ETA2, frag_map, haptic_sites
 from rxembed.metal.centres import Centre, donor_bonds, engine_graph, logger, vertex_atom
 from rxembed.metal.distances import (
     BRIDGE_ANGLE,
@@ -39,9 +39,10 @@ from rxembed.metal.distances import (
 from rxembed.metal.orientation import (
     COPLANAR_CAP,
     coplanar_donor,
+    ligand_hybridisation,
     orient_donor,
     ring_hinge,
-    stripped_hybridisation,
+    stripped_graph,
 )
 from rxembed.metal.polyhedra import (
     FLOAT_CACHE,
@@ -221,7 +222,7 @@ class LigandFacts:
     @cached_property
     def hybridisation(self):
         """Return the ligand-only hybridisation classes."""
-        return stripped_hybridisation(self.mol, self.bound)
+        return ligand_hybridisation(self.stripped, self.bound)
 
     @cached_property
     def charges(self):
@@ -241,7 +242,7 @@ class LigandFacts:
     @cached_property
     def stripped(self):
         """Return the ligand graph without the metals."""
-        return ligand_graph(self.mol)
+        return stripped_graph(self.mol)
 
     @cached_property
     def rings(self):
@@ -719,9 +720,7 @@ def _radial_windows(sphere):
     sites = haptic_sites(mol, sphere.real)  # once per sphere, for `ml_distance`'s `eta`
     eta = {d: len(site) for site in sites if len(site) >= ETA2 for d in site}
     qdel = facts.charges
-    bound = facts.bound
     hyb = facts.hybridisation
-    stripped = facts.stripped if sphere.donor_orientation else None  # one graph for every donor's `orient_donor`
     distances, pulls, angles, coplanar, haptic = {}, {}, {}, [], {}
     for d in sphere.vertices:
         if d is VACANT:
@@ -742,10 +741,10 @@ def _radial_windows(sphere):
             pulls[canonical_key((x, d))] = (float(leg),) * 2
         # wall each donor substituent off the metal, whatever the lengths: no real energy holds that axis
         if sphere.donor_orientation:
-            angles.update(orient_donor(mol, metal, d, sphere.real, hyb=hyb, stripped=stripped, metals=bound[d]))
+            angles.update(orient_donor(facts, metal, d, sphere.real))
             coplanar += coplanar_donor(mol, metal, d, sphere.real, hyb=hyb)
     if sphere.donor_orientation:
-        coplanar += ring_hinge(mol, metal, sphere.sigma, hyb=hyb)
+        coplanar += ring_hinge(facts, metal, sphere.sigma)
     return Constraints(distances=distances, pulls=pulls, angles=angles, coplanar=coplanar, haptic=haptic)
 
 
