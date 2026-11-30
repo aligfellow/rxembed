@@ -11,7 +11,7 @@ Blank core RMSDs are unavailable measurements, including searches that exhaust t
 just bench                   # the 100 shipped fixtures, compared against baseline.csv
 just bench tmqmg --size N    # a MaxMin-diverse sample of a local tmQMg clone (RXEMBED_TMQMG_DIR)
 just bench-plot              # regenerate benchmark/figures/*.png from a results CSV
-uv run python -m pytest -q benchmark/test_run.py  # core-RMSD matching regressions
+just test                   # library and benchmark scorer tests
 ```
 
 To accept a measured change, copy the new results CSV over `benchmark/baseline.csv`.
@@ -57,4 +57,4 @@ sample bar beside it stacks fail on pass by the same category.
 The COD stereo roundtrip in `tests/identity/test_smiles_io.py` uses tmQMg refcode CIKCUY under the tmQMg MIT
 licence in `LICENSES.md`. The mirror-equivalent eta2 face regression there uses tmQMg refcode MEWCIA.
 The C3-TACN cobalt graph in `tests/metal_fixtures.py` and `examples/07_metal.ipynb` is a hand-built symmetry
-regression, covered by the project's MIT licence as recorded in `LICENSES.md`.
+regression.

@@ -1,9 +1,4 @@
-# Licenses
-
-## Synthetic regression graphs
-
-The hand-built C3-TACN cobalt graph used in the tests and metal notebook is distributed under the project's
-MIT licence in `LICENSE`. It includes no third-party coordinates.
+# Third-party licenses
 
 ## xyz2mol_tm
 

@@ -23,8 +23,9 @@ from rdkit.Chem import rdMolAlign
 from rdkit.SimDivFilters import rdSimDivPickers
 
 import rxembed as rx
-from rxembed.graph import COORDINATION_METALS
+from rxembed.graph import COORDINATION_METALS, metal_indices
 from rxembed.metal.stereo import remove_routine_hydrogens
+from rxembed.utils import flat_graph
 
 HERE = Path(__file__).resolve().parent
 _PT = Chem.GetPeriodicTable()
@@ -206,24 +207,14 @@ def _tmqmg(size, only):
 
 
 def _flattened(mol):
-    """Copy `mol` with formal charges zeroed and every bond set to a plain single bond, so a resonance
-    split or a dative/covalent difference cannot fracture a substructure match.
-    """  # noqa: D205
+    """Prepare a connectivity-only graph for matching, with metal-bound hydrogen retained."""
     keep = {
         n.GetIdx()
-        for atom in mol.GetAtoms()
-        if atom.GetAtomicNum() in COORDINATION_METALS
-        for n in atom.GetNeighbors()
+        for metal in metal_indices(mol)
+        for n in mol.GetAtomWithIdx(metal).GetNeighbors()
         if n.GetAtomicNum() == 1
     }
-    mol = remove_routine_hydrogens(mol, keep).mol
-    for atom in mol.GetAtoms():
-        atom.SetFormalCharge(0)
-        atom.SetNoImplicit(True)
-    for bond in mol.GetBonds():
-        bond.SetBondType(Chem.BondType.SINGLE)
-        bond.SetIsAromatic(False)
-    return mol
+    return flat_graph(remove_routine_hydrogens(mol, keep).mol)
 
 
 def core_rmsd(ref, mol):
@@ -239,7 +230,7 @@ def core_rmsd(ref, mol):
     graph and the measured core. An exhausted search cannot establish a nonzero minimum: report NaN instead.
     """  # noqa: D205
     ref, mol = _flattened(ref), _flattened(mol)
-    metals = [a.GetIdx() for a in ref.GetAtoms() if a.GetAtomicNum() in COORDINATION_METALS]
+    metals = metal_indices(ref)
     if not metals:
         return float("nan")
     sites = metals + sorted({n.GetIdx() for m in metals for n in ref.GetAtomWithIdx(m).GetNeighbors()})
