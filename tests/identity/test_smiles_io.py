@@ -537,3 +537,29 @@ def test_write_dative_sets_a_raw_hand_beside_the_ez_it_writes():
             bond.SetStereo(Chem.BondStereo.STEREONONE)
         view.UpdatePropertyCache(strict=False)
     assert back.HasSubstructMatch(expected, useChirality=True)
+
+
+def test_encoded_organic_ez_survives_native_writing():
+    for code, ordinary, prefix in (("E", "C/C=C/C", ""), ("Z", "C/C=C\\C", ""), ("E", "C/C=C/C", "ctu:1,")):
+        mol = rx.parse_smiles(f"CC=CC |{prefix}atomProp:1._rxEZ0.{code}:2._rxEZ0.{code}|")
+        reference = rx.parse_smiles(ordinary)
+        before = mol.GetBondWithIdx(1).GetStereo()
+        assert (rx.smiles(mol), rx.cxsmiles(mol), rx.identity(mol)) == (
+            rx.smiles(reference),
+            rx.cxsmiles(reference),
+            rx.identity(reference),
+        )
+        assert [rx.identity(variant) for variant in rx.isomers(mol)] == [rx.identity(reference)]
+        assert mol.GetBondWithIdx(1).GetStereo() == before
+
+
+def test_metal_relative_stereo_requires_absolute_configurations():
+    for field in ("o1:1", "&1:1"):
+        organic = rx.parse_smiles(f"C[C@H](F)CN |{field}|")
+        assert len(rx.parse_smiles(rx.cxsmiles(organic)).GetStereoGroups()) == 1
+        mol = rx.parse_smiles(f"C[C@H](F)CN->[Zn+2](<-[Cl-])<-[Cl-] |{field}|")
+        assert rx.ligands(mol)
+        assert rx.metal_shapes(placed(Chem.Mol(mol), np.zeros((mol.GetNumAtoms(), 3)))) == {5: None}
+        for describe in (rx.identity, rx.cxsmiles):
+            with pytest.raises(ValueError, match="resolve enhanced stereo groups to absolute configurations"):
+                describe(mol)

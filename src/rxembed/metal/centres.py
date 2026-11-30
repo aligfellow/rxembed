@@ -26,11 +26,12 @@ from rxembed.graph import (
     materialise_phantoms,
     metal_indices,
     open_valence,
+    remove_routine_hydrogens,
     surrogate_all_metals,
 )
 from rxembed.metal.polyhedra import SLOT_BOND_PROP, VACANT
 from rxembed.stereo import StereoGraph, clear_ez
-from rxembed.utils import flat_ranks, remove_bond, require_mol
+from rxembed.utils import flat_graph, remove_bond, require_mol, without_atom_maps
 
 logger = logging.getLogger("rxembed.metal")  # shared by the metal modules, under "rxembed" (`set_verbose`)
 
@@ -355,8 +356,8 @@ class _Drawn:
     mol: Chem.Mol
     metals: frozenset[int]
     held_atoms: frozenset[int]
-    tiers: tuple[int, ...]
-    order: tuple[int, ...]
+    tiers: dict[int, int]
+    order: dict[int, int]
     aromatic: tuple[bool, ...]
     donors: tuple[tuple[int, ...], ...]
     sites: tuple[list, ...]
@@ -368,12 +369,16 @@ class _Drawn:
             tuple(n.GetIdx() for n in mol.GetAtomWithIdx(metal).GetNeighbors() if n.GetIdx() not in metals)
             for metal in metals
         )
+        # Routine H atoms and their map labels must not choose the resonance charge seat.
+        ranked, at = remove_routine_hydrogens(without_atom_maps(mol), set().union(*donors))
+        flat = flat_graph(ranked)
+        tiers, order = (Chem.CanonicalRankAtoms(flat, breakTies=ties) for ties in (False, True))
         return cls(
             mol=mol,
             metals=metals,
             held_atoms=frozenset().union(*held_ez),
-            tiers=tuple(flat_ranks(mol)),
-            order=tuple(flat_ranks(mol, break_ties=True)),
+            tiers={old: tiers[new] for old, new in at.items()},
+            order={old: order[new] for old, new in at.items()},
             aromatic=tuple(atom.GetIsAromatic() for atom in mol.GetAtoms()),
             donors=donors,
             sites=tuple(haptic_sites(mol, atoms) for atoms in donors),
@@ -528,7 +533,7 @@ def canonical_metal_graph(mol):
     an explicit charge. A graph with open bond orders or a multi-centre cage is refused. A native SP, TB or OH tag
     counts its metal's bonds in order, so such a metal redraws all its M-L bonds or none.
 
-    Each verb runs it once on the Mol it is given and the readers trust the result; it is idempotent. A charge never
+    Input preparation and conformer reading normalise their own graphs; the operation is idempotent. A charge never
     moves across a specified E/Z the conformer does not show, so a graph read with another conformer is read afresh.
     """
     rw = Chem.RWMol(mol)

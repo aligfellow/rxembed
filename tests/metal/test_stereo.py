@@ -154,8 +154,8 @@ WRITTEN = {
     "delta cobaloxime": "CC1=C(C)[N-](O)->[Co+3]2(<-[CH2-]CCC#N)(<-[N]1=O)(<-[N](=O)C(C)=C(C)[N-]->2O)<-[n]1ccn(C)c1C "
     "|atomProp:4.atomNote.s0:6.atomNote.OCT-delta:7.atomNote.s2:12.atomNote.s4:14.atomNote.s5:20.atomNote.s1:"
     "22.atomNote.s3|",
-    "trihalo ferrocene": "O[c-]12->[Fe]3456789(<-[cH]1[c]->3(I)[c]->4(Br)[c]->52Cl)<-[cH]1[c]->6(Cl)[c]->7(Br)"
-    "[c]->8(I)[c-]->91O |atomProp:1.atomNote.s0-:2.atomNote.LIN:3.atomNote.s0-:4.atomNote.s0-:6.atomNote.s0-:"
+    "trihalo ferrocene": "O[c]12->[Fe]3456789(<-[cH]1[c]->3(I)[c-]->4(Br)[c]->52Cl)<-[cH]1[c]->6(Cl)[c]->7(Br)"
+    "[c-]->8(I)[c]->91O |atomProp:1.atomNote.s0-:2.atomNote.LIN:3.atomNote.s0-:4.atomNote.s0-:6.atomNote.s0-:"
     "8.atomNote.s0-:10.atomNote.s1-:11.atomNote.s1-:13.atomNote.s1-:15.atomNote.s1-:17.atomNote.s1-|",
     "Z-fluoropropene Pt": _Z_FLUOROPROPENE_PLATINUM,
 }
@@ -287,3 +287,15 @@ def test_observed_eta2_face_requires_a_defined_ligand_relation(smiles):
     ]
 
     assert stereo.face_winding(mol, pos, 4, (1, 2), stereo.donor_classes(mol, (1, 2))) == ""
+
+
+def test_coordinated_metal_isotopes_distinguish_sites():
+    for isotope, count in ((106, 2), (108, 3)):
+        text = f"[Pt+2](<-[NH3])(<-[PH3])(<-[Cl-]->[106Pd+2]<-[Cl-])<-[Cl-]->[{isotope}Pd+2]<-[Cl-]"
+        assert len(rx.isomers(text, screen=False)) == count
+
+
+def test_routine_hydrogens_do_not_change_metal_identity():
+    for text in WRITTEN.values():
+        mol = rx.parse_smiles(text)
+        assert rx.identity(mol) == rx.identity(Chem.AddHs(mol))

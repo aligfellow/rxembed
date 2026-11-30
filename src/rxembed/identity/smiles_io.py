@@ -17,7 +17,14 @@ from typing import NamedTuple
 
 from rdkit import Chem, rdBase
 
-from rxembed.graph import COORDINATION_METALS, bound_metals, haptic_sites, hydrogen_legs, metal_indices
+from rxembed.graph import (
+    COORDINATION_METALS,
+    bound_metals,
+    haptic_sites,
+    hydrogen_legs,
+    metal_indices,
+    remove_routine_hydrogens,
+)
 from rxembed.identity.species import (
     Species,
     centre_from_slots,
@@ -42,13 +49,10 @@ from rxembed.metal.polyhedra import (
     slot_note,
 )
 from rxembed.metal.sphere import LigandFacts
-from rxembed.metal.stereo import (
-    donor_classes,
-    face_orientations,
-    remove_routine_hydrogens,
-)
+from rxembed.metal.stereo import donor_classes, face_orientations
 from rxembed.stereo import (
     ATROP_STEREO,
+    StereoGraph,
     atrop_code,
     atrop_tagged,
     bond_stereo_code,
@@ -713,6 +717,11 @@ def write_organic(mol, *, cx):
     keep = Chem.RemoveHsParameters()
     keep.removeMapped = False
     mol = Chem.RemoveHs(mol, keep, sanitize=False)
+    if encoded_bond_stereo(mol):
+        graph = StereoGraph(mol)
+        defined_stereo_label(graph)  # validate overlapping native and CX records before the writer drops the records
+        mol = graph.work
+    Chem.SetDoubleBondNeighborDirections(mol)
     if inverted := [
         atom.GetIdx()
         for atom in mol.GetAtoms()

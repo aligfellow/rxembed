@@ -38,7 +38,7 @@ from rxembed.identity.reading import (
 )
 from rxembed.identity.smiles_io import mol_from_species, parse_smiles, read_native_tags, specified_arrangement
 from rxembed.identity.species import graph_with_stereo, retold_centres
-from rxembed.identity.stereoisomers import StereoRequest
+from rxembed.identity.stereoisomers import StereoRequest, require_absolute_stereo
 from rxembed.metal.centres import canonical_metal_graph
 from rxembed.perception.changes import stereo_filter
 from rxembed.perception.contacts import contact_modes, parse_contacts
@@ -69,6 +69,7 @@ def _mol_from_source(source, verb, *, geometry=False):
         raise ValueError("read an .xyz with rx.read_xyz(path, charge) and pass its Mol, so its charge is given")
     mol = parse_smiles(source) if isinstance(source, str) else source
     mol = without_stale_point_tags(require_mol(mol, verb, geometry=geometry, takes="a SMILES or an RDKit Mol"))
+    require_absolute_stereo(mol)
     mol = Chem.AddHs(mol, addCoords=bool(mol.GetNumConformers()))
     Chem.SetDoubleBondNeighborDirections(mol)  # RDKit's writer re-reads E/Z from directions, absent or stale here
     return read_native_tags(canonical_metal_graph(mol))
