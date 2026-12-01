@@ -363,8 +363,8 @@ Each structure is read from its XYZ, written as a CX SMILES, and embedded fresh 
 passes when the embedded CX matches. `just bench` runs the 100 shipped fixtures, `just bench tmqmg --size N` a
 diverse tmQMg sample.
 
-On 2026-11-30, rxembed 0.2.1 passed 100/100 shipped fixtures and 972/1,000 structures in a deterministic,
-MaxMin-diverse tmQMg sample. The remaining sample rows were 27 failures and one timeout.
+On 2026-12-01, rxembed 0.2.1 passed 100/100 shipped fixtures and 976/1,000 structures in a deterministic,
+MaxMin-diverse tmQMg sample. The remaining sample rows were 23 failures and one timeout.
 
 ![pass rate by class: fixtures](benchmark/figures/fixtures_by_class.png)
 ![pass rate by class: tmQMg sample](benchmark/figures/tmqmg_by_class.png)

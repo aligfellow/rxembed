@@ -26,15 +26,15 @@ C). The sample itself is RDKit's MaxMin diversity picker over a metal/donor/liga
 fixed seed, seeded by one typical structure per metal; it never selects on pass/fail.
 Explicit `--only` IDs use the full property table, so missing SMILES metadata does not prevent replaying an XYZ.
 
-The 2026-11-30 run used rxembed 0.2.1 with the stereo-preservation fix (`c9abd0b`), RDKit 2026.09.1 and
+The 2026-12-01 run used rxembed 0.2.1 with the coordination-identity fixes (`ddc6561`), RDKit 2026.09.1 and
 xyzgraph 1.7.3, against tmQMg revision `e1dc988`:
 
 | cohort | pass | fail | timeout |
 |---|---:|---:|---:|
 | shipped fixtures (100) | 100 | 0 | 0 |
-| MaxMin-diverse tmQMg sample (1,000 of 73,122 in scope) | 972 | 27 | 1 |
+| MaxMin-diverse tmQMg sample (1,000 of 73,122 in scope) | 976 | 23 | 1 |
 
-The sample failures were 18 at embedding, five at final CX matching, three at CX writing and one at input perception.
+The sample failures were 16 at embedding, four at final CX matching, two at CX writing and one at input perception.
 The separate timeout exhausted all three attempts. Each row tries seeds 42, 7 and 1234 in order, stopping at the
 first pass, with one thread and a 10-second limit per attempt. Inputs use xyzgraph connectivity and xyz2mol bond
 orders. The tmQMg XYZ files are already GFN2-optimized; this benchmark runs no xTB calculations. It measures CX
