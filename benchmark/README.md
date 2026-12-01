@@ -82,7 +82,7 @@ sample bar beside it stacks fail on pass by the same category.
 | OIN | 34 | github.com/tjmustard/OIN-SMILES | MIT, (c) 2025 Thomas J. L. Mustard |
 | rxembed | 1 | Mn/Fe hydride example (MnH) | Project MIT licence in `LICENSE` |
 
-The COD stereo roundtrip in `tests/identity/test_smiles_io.py` uses tmQMg refcode CIKCUY under the tmQMg MIT
-licence in `LICENSES.md`. The mirror-equivalent eta2 face regression there uses tmQMg refcode MEWCIA.
-The resonance-stereo graph in `tests/metal/test_centres.py` uses tmQMg refcode JAYGAU under the same licence.
+The stereo regressions in `tests/identity/test_smiles_io.py` use tmQMg refcodes CIKCUY, MEWCIA, TAKPIF and VOLFOU
+under the tmQMg MIT licence in `LICENSES.md`. The resonance regressions in `tests/metal/test_centres.py` use JAYGAU
+and a reduced ligand graph derived from ITIYER under the same licence.
 The C3-TACN cobalt graph in `tests/metal_fixtures.py` and `examples/07_metal.ipynb` is a hand-built regression.

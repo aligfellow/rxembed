@@ -23,6 +23,7 @@ from rxembed.graph import (
     clear_labile_donor_stereo,
     haptic_sites,
     ligand_degree,
+    lone_pair_electrons,
     materialise_phantoms,
     metal_indices,
     open_valence,
@@ -499,8 +500,12 @@ def _moved_charge(kekule, path, drawn):
             Chem.SanitizeMol(probe)
     except Chem.MolSanitizeException:
         return None
-    if tuple(atom.GetIsAromatic() for atom in probe.GetAtoms()) != drawn.aromatic or any(
-        haptic_sites(probe, atoms) != s for atoms, s in zip(drawn.donors, drawn.sites, strict=True)
+    sigma = any((path[0],) in sites for sites in drawn.sites)
+    # A Lewis redraw must not consume the lone pair holding an independent sigma donor to its metal.
+    if (
+        tuple(atom.GetIsAromatic() for atom in probe.GetAtoms()) != drawn.aromatic
+        or any(haptic_sites(probe, atoms) != s for atoms, s in zip(drawn.donors, drawn.sites, strict=True))
+        or (sigma and lone_pair_electrons(probe.GetAtomWithIdx(path[0]), drawn.metals) <= 1)
     ):
         return None
     points = {idx for idx in path if trial.GetAtomWithIdx(idx).GetChiralTag() in TETRAHEDRAL_TAGS}

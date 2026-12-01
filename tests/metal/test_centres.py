@@ -107,6 +107,19 @@ def test_charge_normalization_retains_an_embeddable_tetrahedral_donor():
     assert rx.identity(embedded.mol) == rx.identity(mol)
 
 
+def test_charge_normalization_retains_sigma_donor_lone_pairs():
+    mol = rx.parse_smiles("[CH3-]->[Zn+2]12<-[CH-](P(C)(C)=[N]->1C)P(C)(C)=[N]->2C")
+    species = rx.isomers(mol, geometry="TET")[0]
+    written = rx.parse_smiles(rx.cxsmiles(species))
+    carbon_donors = [
+        atom
+        for atom in written.GetAtoms()
+        if atom.GetAtomicNum() == 6 and any(n.GetAtomicNum() == 30 for n in atom.GetNeighbors())
+    ]
+
+    assert [atom.GetFormalCharge() for atom in carbon_donors] == [-1, -1]
+
+
 def test_open_orders_cages_and_unbalanced_bridges_are_refused():
     """A Cp drawn with single bonds only leaves its pi bonds and charge open, so it is not one species."""
     open_cp = Chem.MolFromSmiles("[CH]12[CH]3[CH]4[CH]5[CH]1[Fe]2345Cl", sanitize=False)
