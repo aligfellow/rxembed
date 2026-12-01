@@ -13,7 +13,7 @@ from rxembed.graph import metal_indices
 from rxembed.identity.reading import read_species
 from rxembed.identity.smiles_io import NATIVE_TAGS, mol_from_species, write_dative
 from rxembed.metal.polyhedra import vertex_dirs
-from rxembed.stereo import LigandStereo, StereoElement, defined_stereo_label
+from rxembed.stereo import LigandStereo, StereoElement, defined_stereo_label, renumber_atoms
 from rxembed.utils import EZ_RELATION
 from tests.geometry_fixtures import embedded, placed
 from tests.metal_fixtures import (
@@ -311,6 +311,30 @@ def test_coordinated_point_hands_name_the_same_species_after_renumbering():
     name = rx.cxsmiles(mol)
 
     assert [rx.cxsmiles(one) for one in _reversed(mol)] == [name, name]
+
+
+@pytest.mark.parametrize(
+    "cx",
+    [
+        (
+            r"CC1=[N]2->[Au+3]34<-[N](=C(C)\C(Cl)=C(\C)[N-]->3CC[N-]->4/C(C)=C\1Cl)/CC/2 "
+            "|atomProp:2.atomNote.s0:3.atomNote.SPL:4.atomNote.s1:11.atomNote.s2:14.atomNote.s3|"
+        ),
+        (
+            "[CH3-]->[Zr+4]123(<-[CH3-])<-[O-]c4c(-c5ccccc5)cccc4-c4ccccc4[O]->1CC[O]->2c1ccccc1"
+            "-c1cccc(-c2ccccc2)c1[O-]->3 |atomProp:0.atomNote.s0:1.atomNote.OCT-delta:2.atomNote.s2:"
+            "3.atomNote.s4:22.atomNote.s1:25.atomNote.s3:44.atomNote.s5,wU:15.16,31.36|"
+        ),
+    ],
+    ids=["imine-macrocycle", "biaryl-macrocycle"],
+)
+def test_coordination_names_keep_bond_stereo_in_any_atom_order(cx):
+    mol = rx.parse_smiles(cx)
+    orders = [list(range(mol.GetNumAtoms())), list(reversed(range(mol.GetNumAtoms())))]
+    names = [rx.cxsmiles(renumber_atoms(mol, order)) for order in orders]
+
+    assert names == [names[0]] * len(orders)
+    assert rx.cxsmiles(rx.parse_smiles(names[0])) == names[0]
 
 
 def test_joint_donor_orders_survive_serialization_and_renumbering():

@@ -13,10 +13,18 @@ from functools import cached_property, partial
 import numpy as np
 from rdkit import Chem
 
-from rxembed.graph import COORDINATION_METALS, ETA2, frag_map, ligand_graph, remove_routine_hydrogens, torsion_path
+from rxembed.graph import (
+    COORDINATION_METALS,
+    ETA2,
+    frag_map,
+    ligand_graph,
+    metal_indices,
+    remove_routine_hydrogens,
+    torsion_path,
+)
 from rxembed.metal.centres import vertex_atom
 from rxembed.metal.polyhedra import DELTA, LAMBDA, VACANT, handedness, least_frames, slot_form, vertex_dirs
-from rxembed.stereo import ATROP_STEREO, apply_encoded_bond_stereo, canonical_cx_key, clear_ez
+from rxembed.stereo import ATROP_STEREO, StereoGraph, apply_encoded_bond_stereo, canonical_cx_key, clear_ez
 from rxembed.utils import EZ_RELATION, STRAIGHT, dihedral_angle, without_atom_maps, without_zero_bonds
 
 _FACE_EPS = 1e-8
@@ -139,6 +147,12 @@ class SiteSymmetry:
         sites = tuple(site for site in sites if site is not VACANT)
         self._haptic = dict(haptic or {})
         graph, self._atoms = _site_graph(mol, sites, self._haptic, coordination)
+        ranking = Chem.Mol(graph)
+        for bond in ranking.GetBonds():
+            if bond.GetBondType() == Chem.BondType.ZERO:
+                bond.SetBondType(Chem.BondType.DATIVE)
+        ranking.UpdatePropertyCache(strict=False)
+        self._bonds = StereoGraph(ranking, metal_indices(ranking)).bond_codes
         self._graph = _symmetry_graph(graph)
         self._graph.RemoveAllConformers()
         self._keys = {}
@@ -181,7 +195,7 @@ class SiteSymmetry:
         labels = tuple(slots[positions[site]] + 1 for site in self._atoms)
         if labels not in self._keys:
             maps = {atom: label for atoms, label in zip(self._atoms.values(), labels, strict=True) for atom in atoms}
-            self._keys[labels] = canonical_cx_key(self._graph, maps)
+            self._keys[labels] = canonical_cx_key(self._graph, maps, self._bonds)
         return self._keys[labels]
 
     def frames(self, geometry, vertices, *, labels):

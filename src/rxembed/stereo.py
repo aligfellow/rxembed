@@ -27,7 +27,6 @@ from rxembed.utils import (
 )
 
 _MIN_POINT_BRANCHES = 3
-_SMILES_MAX_EZ_DEGREE = 3  # RDKit's double-bond writer accepts two or three neighbours per end
 _CHELATE_LOCK_BONDS = 3  # axis atom, ortho atom, donor, metal
 _MIN_BLOCKED_ORTHO_CONNECTIONS = 3  # the ring's two and a substituent or fusion
 _MIN_BRIDGE_METALS = 2
@@ -790,49 +789,34 @@ def renumber_atoms(mol, order):
 
 def label_stereo_key(mol, atom_maps, bonds):
     """Label a private work graph with atom maps and E/Z omitted by native writing."""
+    codes = {"E": 1, "Z": 2, "e": 3, "z": 4}
     ez_labels = {}
     for pair, code in bonds.items():
-        if code not in {"E", "Z"}:
+        if code not in codes:
             raise ValueError(
                 "RDKit cannot rank assigned double-bond stereo for canonical writing; "
                 "check the ligand's bond orders and stereo references"
             )
-        ez_labels.update(dict.fromkeys(pair, 1 if code == "E" else 2))
+        ez_labels.update(dict.fromkeys(pair, codes[code]))
     clear_ez(mol, bonds.keys())
     for atom in mol.GetAtoms():
         label = atom_maps.get(atom.GetIdx(), 0)
-        # Pack omitted E/Z beside the atom label: 3 * label + (0 unset, 1 E, 2 Z).
-        atom.SetAtomMapNum(3 * label + ez_labels.get(atom.GetIdx(), 0) if ez_labels else label)
+        # Pack the stereo code beside the atom label; zero denotes unset.
+        atom.SetAtomMapNum((len(codes) + 1) * label + ez_labels.get(atom.GetIdx(), 0) if ez_labels else label)
 
 
-def canonical_cx_key(mol, atom_maps):
+def canonical_cx_key(mol, atom_maps, bonds):
     """Return a canonical native CX key with the given atom maps and all assigned stereo retained.
 
     Read a normalized work graph whose zero bonds carry coordination roles. Native canonical writing needs them as
-    single bonds to count the donor's stereo carriers; the key never leaves this private graph.
+    single bonds to count the donor's stereo carriers. E/Z codes were read before Lewis-form flattening; encoding all
+    of them alike avoids native slash choices breaking graph symmetries. The key never leaves this private graph.
     """
     graph = Chem.Mol(mol)
     for bond in graph.GetBonds():
         if bond.GetBondType() == Chem.BondType.ZERO:
             bond.SetBondType(Chem.BondType.SINGLE)
     graph.UpdatePropertyCache(strict=False)
-    unwritten = [
-        bond
-        for bond in graph.GetBonds()
-        if bond.GetStereo() in EZ_RELATION
-        and any(atom.GetDegree() > _SMILES_MAX_EZ_DEGREE for atom in (bond.GetBeginAtom(), bond.GetEndAtom()))
-    ]
-    bonds = {}
-    if unwritten:
-        ranking = Chem.Mol(without_zero_bonds(mol))
-        selected = [ranking.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in unwritten]
-        for bond in selected:
-            bond.ClearProp("_CIPCode")
-        Chem.AssignCIPLabels(ranking, bondsToLabel=[bond.GetIdx() for bond in selected])
-        bonds = {
-            frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())): bond.GetPropsAsDict().get("_CIPCode")
-            for bond in selected
-        }
     label_stereo_key(graph, atom_maps, bonds)
     Chem.SetDoubleBondNeighborDirections(graph)
     params = Chem.SmilesWriteParams()
@@ -857,6 +841,15 @@ def canonical_cx_key(mol, atom_maps):
     params.canonical = False
     text = Chem.MolToCXSmiles(canonical, params, flags)
     read = Chem.MolFromSmiles(text, sanitize=False)
+    found = _axis_tags(read) if read is not None else {}
+    changed = [pair for pair, tag in expected.items() if pair in found and found[pair] != tag]
+    if changed:
+        # Rebase native wedge parity against readback after the canonical traversal closes rings.
+        for pair in changed:
+            bond = canonical.GetBondBetweenAtoms(*pair)
+            bond.SetStereo(ATROP_STEREO[ATROP_STEREO.index(bond.GetStereo()) - 1])
+        text = Chem.MolToCXSmiles(canonical, params, flags)
+        read = Chem.MolFromSmiles(text, sanitize=False)
     if read is None or _axis_tags(read) != expected:
         raise ValueError(
             "RDKit cannot preserve assigned ligand-axis stereo in coordination-site identity; "
@@ -1147,6 +1140,21 @@ class StereoGraph:
     def work(self):
         """Return a fresh copy of the work graph, as a new build would, so no reader edits `mol` through it."""
         return Chem.Mol(self._built[0])
+
+    @cached_property
+    def bond_codes(self):
+        """Return native CIP codes for assigned double bonds, retaining their metal references through the caps."""
+        if not any(bond.GetStereo() in EZ_RELATION for bond in self.mol.GetBonds()):
+            return {}
+        ranking = _caps_as_metals(self.work, self.caps)
+        selected = [bond for bond in ranking.GetBonds() if bond.GetStereo() in EZ_RELATION]
+        for bond in selected:
+            bond.ClearProp("_CIPCode")
+        Chem.AssignCIPLabels(ranking, bondsToLabel=[bond.GetIdx() for bond in selected])
+        return {
+            frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())): bond.GetPropsAsDict().get("_CIPCode")
+            for bond in selected
+        }
 
     @classmethod
     def of(cls, mol, metals=()):

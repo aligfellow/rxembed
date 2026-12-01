@@ -198,12 +198,12 @@ def _tmqmg(size, only):
     if not data or not xyz_dir.is_dir():
         raise SystemExit("set RXEMBED_TMQMG_DIR to a tmQMg clone's data/ directory and unzip tmQMg_xyz.zip there")
     with table.open(newline="") as fh:
-        rows = [row for row in csv.DictReader(fh) if _in_scope(row)]
-    charges = {row["id"]: int(row["charge"]) for row in rows}
-    ids, coverage = (only, None) if only else _sample_tmqmg(rows, size)
+        rows = list(csv.DictReader(fh))
+    charges = {row["id"]: row["charge"] for row in rows}
+    ids, coverage = (only, None) if only else _sample_tmqmg([row for row in rows if _in_scope(row)], size)
     if missing := [i for i in ids if i not in charges]:
         raise SystemExit(f"unknown ids: {' '.join(missing)}")
-    return [(i, xyz_dir / f"{i}.xyz", charges[i]) for i in ids], coverage
+    return [(i, xyz_dir / f"{i}.xyz", int(charges[i])) for i in ids], coverage
 
 
 def _flattened(mol):
@@ -325,65 +325,37 @@ def _attempt(q, path, charge, seed):
     except Exception as exc:
         q.put({"status": "fail", "stage": "read", "detail": _short(exc), "metal": _xyz_metal(path)})
         return
-    metal = _metal_symbol(ref)
+    fields = {"metal": _metal_symbol(ref), "stereo": _stereo_kinds(ref)}
+    # Descriptors belong to the input, including failures; unavailable classes never change the verdict.
+    with contextlib.suppress(Exception):
+        fields["kappa"], fields["eta"] = _kappa_eta(ref)
     try:
         cx = rx.cxsmiles(ref)
     except Exception as exc:
-        q.put({"status": "fail", "stage": "cx", "detail": _short(exc), "metal": metal})
+        q.put(fields | {"status": "fail", "stage": "cx", "detail": _short(exc)})
         return
-    stereo = _stereo_kinds(ref)
     try:
         ens = rx.embed(cx, n=1, seed=seed, threads=1)
         if isinstance(ens, rx.EnsembleSet):
             ens = ens[0]  # a labile stereocentre cxsmiles leaves free; the CX check does not depend on which
         mol = Chem.Mol(ens.mol, False, int(ens.ids[0]))
     except Exception as exc:
-        q.put({"status": "fail", "stage": "embed", "detail": _short(exc), "metal": metal, "stereo": stereo})
+        q.put(fields | {"status": "fail", "stage": "embed", "detail": _short(exc)})
         return
-    rmsd = ""
+    fields["core_rmsd"] = ""
     with contextlib.suppress(Exception):
         measured = core_rmsd(ref, mol)
         if math.isfinite(measured):
-            rmsd = f"{measured:.4f}"
+            fields["core_rmsd"] = f"{measured:.4f}"
     try:
         cx_embed = rx.cxsmiles(mol)
     except Exception as exc:
-        q.put(
-            {
-                "status": "fail",
-                "stage": "match",
-                "detail": _short(exc),
-                "core_rmsd": rmsd,
-                "metal": metal,
-                "stereo": stereo,
-            }
-        )
+        q.put(fields | {"status": "fail", "stage": "match", "detail": _short(exc)})
         return
     if cx_embed != cx:
-        q.put(
-            {
-                "status": "fail",
-                "stage": "match",
-                "detail": "embedded CX != input CX",
-                "core_rmsd": rmsd,
-                "metal": metal,
-                "stereo": stereo,
-            }
-        )
+        q.put(fields | {"status": "fail", "stage": "match", "detail": "embedded CX != input CX"})
         return
-    kappa, eta = _kappa_eta(ref)
-    q.put(
-        {
-            "status": "pass",
-            "stage": "",
-            "stereo": stereo,
-            "detail": "",
-            "core_rmsd": rmsd,
-            "metal": metal,
-            "kappa": kappa,
-            "eta": eta,
-        }
-    )
+    q.put(fields | {"status": "pass", "stage": "", "detail": ""})
 
 
 def _run_seed(path, charge, seed, deadline):

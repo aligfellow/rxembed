@@ -4,12 +4,15 @@ Read each structure's XYZ, write it as a CX SMILES, and embed that CX string fre
 freshly embedded structure's own CX matches the input's. Each results CSV row also carries timing, core
 RMSD, the metal, and kappa/eta denticity; see `run.py`'s `FIELDS` for the exact columns.
 Blank core RMSDs are unavailable measurements, including searches that exhaust the symmetry cap.
+Ligand-class plots count rows whose input descriptors can be read, including failed round trips; unavailable
+descriptors stay blank.
 
 ## Commands
 
 ```sh
 just bench                   # the 100 shipped fixtures, compared against baseline.csv
 just bench tmqmg --size N    # a MaxMin-diverse sample of a local tmQMg clone (RXEMBED_TMQMG_DIR)
+just bench tmqmg --only ID1 ID2  # replay explicit IDs, including rows outside the automatic sampling scope
 just bench-plot              # regenerate benchmark/figures/*.png from a results CSV
 just test                   # library and benchmark scorer tests
 ```
@@ -21,6 +24,30 @@ To accept a measured change, copy the new results CSV over `benchmark/baseline.c
 `_in_scope` keeps a row only when its SMILES parses and it carries no carborane-like cage (>=5 B, any
 C). The sample itself is RDKit's MaxMin diversity picker over a metal/donor/ligand fingerprint, at a
 fixed seed, seeded by one typical structure per metal; it never selects on pass/fail.
+Explicit `--only` IDs use the full property table, so missing SMILES metadata does not prevent replaying an XYZ.
+
+The 2026-12-01 run used rxembed 0.2.1 with the coordination-identity fixes (`ddc6561`), RDKit 2026.09.1 and
+xyzgraph 1.7.3, against tmQMg revision `e1dc988`:
+
+| cohort | pass | fail | timeout |
+|---|---:|---:|---:|
+| shipped fixtures (100) | 100 | 0 | 0 |
+| MaxMin-diverse tmQMg sample (1,000 of 73,122 in scope) | 976 | 23 | 1 |
+
+The sample failures were 16 at embedding, four at final CX matching, two at CX writing and one at input perception.
+The separate timeout exhausted all three attempts. Each row tries seeds 42, 7 and 1234 in order, stopping at the
+first pass, with one thread and a 10-second limit per attempt. Inputs use xyzgraph connectivity and xyz2mol bond
+orders. The tmQMg XYZ files are already GFN2-optimized; this benchmark runs no xTB calculations. It measures CX
+round trips from those geometries, so comparison with MeCoBi's CSD references requires the same input geometries.
+
+Regenerate the measurements and figures with:
+
+```sh
+just bench --out benchmark/results/fixtures-current.csv
+just bench tmqmg --size 1000 --out benchmark/results/tmqmg-diverse-1000.csv
+uv run python benchmark/plot.py benchmark/results/fixtures-current.csv
+uv run python benchmark/plot.py benchmark/results/tmqmg-diverse-1000.csv
+```
 
 ## Figures
 
@@ -55,6 +82,7 @@ sample bar beside it stacks fail on pass by the same category.
 | OIN | 34 | github.com/tjmustard/OIN-SMILES | MIT, (c) 2025 Thomas J. L. Mustard |
 | rxembed | 1 | Mn/Fe hydride example (MnH) | Project MIT licence in `LICENSE` |
 
-The COD stereo roundtrip in `tests/identity/test_smiles_io.py` uses tmQMg refcode CIKCUY under the tmQMg MIT
-licence in `LICENSES.md`. The mirror-equivalent eta2 face regression there uses tmQMg refcode MEWCIA.
+The stereo regressions in `tests/identity/test_smiles_io.py` use tmQMg refcodes CIKCUY, MEWCIA, TAKPIF and VOLFOU
+under the tmQMg MIT licence in `LICENSES.md`. The resonance regressions in `tests/metal/test_centres.py` use JAYGAU
+and a reduced ligand graph derived from ITIYER under the same licence.
 The C3-TACN cobalt graph in `tests/metal_fixtures.py` and `examples/07_metal.ipynb` is a hand-built regression.

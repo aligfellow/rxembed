@@ -27,6 +27,10 @@ def test_joint_site_key_preserves_bond_stereo():
     for left, right in (
         ("N/C=C/C=C/N", "N/C=C/C=C\\N"),
         (
+            "F/C(Cl)=C(/[C@H](F)Cl)[C@@H](F)Cl.N",
+            "F/C(Cl)=C(\\[C@H](F)Cl)[C@@H](F)Cl.N",
+        ),
+        (
             "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br |wU:7.7|",
             "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br |wD:7.7|",
         ),
