@@ -1,9 +1,44 @@
-"""Check the benchmark's symmetry matching and coordination-core membership."""
+"""Check benchmark cohort selection, symmetry matching and coordination-core membership."""
+
+import csv
 
 import numpy as np
 import pytest
+from benchmark import run
 from benchmark.run import core_rmsd
 from rdkit import Chem
+
+
+def test_explicit_tmqmg_ids_replay_outside_the_automatic_sampling_scope(tmp_path, monkeypatch):
+    (tmp_path / "xyz").mkdir()
+    (tmp_path / "tmQMg_properties_and_targets.csv").write_text("id,charge,smiles\nEXPLICIT,0,\nIRRELEVANT,,\n")
+    monkeypatch.setenv("RXEMBED_TMQMG_DIR", str(tmp_path))
+    monkeypatch.setattr(run, "_run_one", lambda *_args: {"status": "pass", "stage": "", "metal": ""})
+    out = tmp_path / "replay.csv"
+
+    assert run.main(["tmqmg", "--only", "EXPLICIT", "--out", str(out)]) == 0
+    with out.open() as stream:
+        rows = list(csv.DictReader(line for line in stream if not line.startswith("#")))
+    assert [row["id"] for row in rows] == ["EXPLICIT"]
+
+
+def test_failed_round_trips_retain_the_input_ligand_classes(tmp_path, monkeypatch):
+    (tmp_path / "xyz").mkdir()
+    (tmp_path / "tmQMg_properties_and_targets.csv").write_text("id,charge,smiles\nEXPLICIT,0,\n")
+    monkeypatch.setenv("RXEMBED_TMQMG_DIR", str(tmp_path))
+    mol = _positioned("N->[Pd+2](<-[Cl-])(<-[Cl-])<-N")
+    monkeypatch.setattr(run.rx, "read_xyz", lambda *_args, **_kwargs: mol)
+    monkeypatch.setattr(run.rx, "cxsmiles", lambda *_args: "unused")
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("test refusal")
+
+    monkeypatch.setattr(run.rx, "embed", refuse)
+    out = tmp_path / "failed.csv"
+    assert run.main(["tmqmg", "--only", "EXPLICIT", "--out", str(out)]) == 0
+    with out.open() as stream:
+        (row,) = csv.DictReader(line for line in stream if not line.startswith("#"))
+    assert (row["status"], row["stage"], row["kappa"], row["eta"]) == ("fail", "embed", "1", "")
 
 
 def _positioned(smiles):

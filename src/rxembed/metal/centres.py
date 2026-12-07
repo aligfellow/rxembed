@@ -23,6 +23,7 @@ from rxembed.graph import (
     clear_labile_donor_stereo,
     haptic_sites,
     ligand_degree,
+    lone_pair_electrons,
     materialise_phantoms,
     metal_indices,
     open_valence,
@@ -31,7 +32,7 @@ from rxembed.graph import (
 )
 from rxembed.metal.polyhedra import SLOT_BOND_PROP, VACANT
 from rxembed.stereo import StereoGraph, clear_ez
-from rxembed.utils import flat_graph, remove_bond, require_mol, without_atom_maps
+from rxembed.utils import TETRAHEDRAL_TAGS, flat_graph, remove_bond, require_mol, without_atom_maps
 
 logger = logging.getLogger("rxembed.metal")  # shared by the metal modules, under "rxembed" (`set_verbose`)
 
@@ -467,7 +468,7 @@ def _moved_charge(kekule, path, drawn):
 
     Each bond along `path` moves one order, up first. Bond directions that carry no E/Z are cleared, so a new double
     bond reads none from them; a move that would give a new double bond a specified E/Z, a form RDKit rejects, or other
-    aromaticity or haptic sites than `drawn` is refused.
+    aromaticity or haptic sites than `drawn` is refused. Touched tetrahedral sites must remain readable from 3D.
     """
     trial = Chem.RWMol(kekule)
     for atom in map(trial.GetAtomWithIdx, path):  # a resonance move never changes a hydrogen count
@@ -499,13 +500,25 @@ def _moved_charge(kekule, path, drawn):
             Chem.SanitizeMol(probe)
     except Chem.MolSanitizeException:
         return None
-    if tuple(atom.GetIsAromatic() for atom in probe.GetAtoms()) != drawn.aromatic:
+    sigma = any((path[0],) in sites for sites in drawn.sites)
+    # A Lewis redraw must not consume the lone pair holding an independent sigma donor to its metal.
+    if (
+        tuple(atom.GetIsAromatic() for atom in probe.GetAtoms()) != drawn.aromatic
+        or any(haptic_sites(probe, atoms) != s for atoms, s in zip(drawn.donors, drawn.sites, strict=True))
+        or (sigma and lone_pair_electrons(probe.GetAtomWithIdx(path[0]), drawn.metals) <= 1)
+    ):
         return None
-    return (
-        trial
-        if all(haptic_sites(probe, atoms) == s for atoms, s in zip(drawn.donors, drawn.sites, strict=True))
-        else None
-    )
+    points = {idx for idx in path if trial.GetAtomWithIdx(idx).GetChiralTag() in TETRAHEDRAL_TAGS}
+    for idx in points:  # native sanitization can erase a path atom's tag, including one not bound to a metal
+        probe.GetAtomWithIdx(idx).SetChiralTag(trial.GetAtomWithIdx(idx).GetChiralTag())
+    try:
+        if points:
+            stereo_mol = Chem.AddHs(chemical_graph(probe))  # judge the ligand typing embedding will actually use
+            if not points <= StereoGraph(stereo_mol, drawn.metals).points:
+                return None
+    except ValueError:
+        return None
+    return trial
 
 
 def _donor_charges(mol, metals, haptic):
