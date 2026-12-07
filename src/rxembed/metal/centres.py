@@ -509,7 +509,7 @@ def _moved_charge(kekule, path, drawn):
     ):
         return None
     points = {idx for idx in path if trial.GetAtomWithIdx(idx).GetChiralTag() in TETRAHEDRAL_TAGS}
-    for idx in points:  # native sanitization can erase a valid coordinated donor's raw tag
+    for idx in points:  # native sanitization can erase a path atom's tag, including one not bound to a metal
         probe.GetAtomWithIdx(idx).SetChiralTag(trial.GetAtomWithIdx(idx).GetChiralTag())
     try:
         if points:

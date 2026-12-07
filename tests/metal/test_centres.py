@@ -120,6 +120,20 @@ def test_charge_normalization_retains_sigma_donor_lone_pairs():
     assert [atom.GetFormalCharge() for atom in carbon_donors] == [-1, -1]
 
 
+def test_charge_normalization_does_not_erase_an_unbound_point_tag():
+    mol = rx.parse_smiles("F[C@H-]P(C)(C)=[N]->[Cu+]")
+
+    with pytest.raises(ValueError, match=r"point stereo.*cannot be read from 3D; remove the tag"):
+        rx.isomers(mol)
+
+
+def test_charge_normalization_preserves_stereo_inside_the_resonance_path():
+    (species,) = rx.isomers("[O-][P@](C)(CC)=[N]->[Cu+]")
+    expected = rx.parse_smiles("O=[P@](C)(CC)[N-]->[Cu+]")
+
+    assert rx.identity(species) == rx.identity(expected)
+
+
 def test_open_orders_cages_and_unbalanced_bridges_are_refused():
     """A Cp drawn with single bonds only leaves its pi bonds and charge open, so it is not one species."""
     open_cp = Chem.MolFromSmiles("[CH]12[CH]3[CH]4[CH]5[CH]1[Fe]2345Cl", sanitize=False)
