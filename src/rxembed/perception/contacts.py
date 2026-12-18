@@ -783,7 +783,7 @@ def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1, max_mod
     validate_max_modes(max_modes)
     if product is not None and (observed or not modes):
         raise ValueError("product= applies to binding modes; omit observed=True and modes=False")
-    chosen = tuple(KINDS) if kinds is None else tuple(kinds)
+    chosen = tuple(KINDS) if kinds is None else (kinds,) if isinstance(kinds, str) else tuple(kinds)
     if unknown := [name for name in chosen if name not in KINDS]:
         raise ValueError(f"unknown contact kind(s) {unknown}; choose from {list(KINDS)}")
     if observed:
@@ -810,11 +810,13 @@ def parse_contacts(contacts):
     """Return a ``contacts=`` request parsed once: None, 'auto', kind names, 'input', one mode, or ``{label: mode}``.
 
     A mode is one `Contact` or a sequence of them, held together; each must be of a kind with a hold. The labelled
-    modes `rx.contacts` returns, or any subset of them, give one result per mode, as 'auto' does. `KINDS` names, such
-    as ``("HB",)``, ask for 'auto' built from those kinds only.
+    modes `rx.contacts` returns, or any subset of them, give one result per mode, as 'auto' does. A `KINDS` name
+    (``"HB"``) or sequence of them (``["HB", "ChB"]``) asks for 'auto' built from those kinds only.
     """
     if contacts is None or (isinstance(contacts, str) and contacts in ("auto", "input")):
         return contacts
+    if isinstance(contacts, str) and contacts in KINDS:
+        contacts = (contacts,)
     if isinstance(contacts, (tuple, list)) and contacts and all(isinstance(name, str) for name in contacts):
         if unknown := [name for name in contacts if name not in KINDS]:
             raise ValueError(f"contacts= names unknown contact kind(s) {unknown}; choose from {list(KINDS)}")

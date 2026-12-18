@@ -300,9 +300,11 @@ def test_contact_modes_rank_the_inter_fragment_grips_offered():
 
 
 def test_contacts_refuses_a_request_it_cannot_read():
+    assert rx.contacts(_mol("O.O"), kinds="HB") == rx.contacts(_mol("O.O"), kinds=("HB",))
     for options, error in (
         ({"observed": True}, "has no conformer"),
         ({"kinds": ("HX",)}, r"unknown contact kind\(s\) \['HX'\]"),
+        ({"kinds": "HX"}, r"unknown contact kind\(s\) \['HX'\]"),
     ):
         with pytest.raises(ValueError, match=error):
             rx.contacts(_mol("O.O"), **options)
@@ -398,6 +400,7 @@ def test_parse_contacts_reads_each_accepted_form_once():
     rows = (
         (None, None),
         ("auto", "auto"),
+        ("HB", ("HB",)),
         (("HB",), ("HB",)),
         (["HB", "XB"], ("HB", "XB")),
         ("input", "input"),
@@ -414,6 +417,7 @@ def test_parse_contacts_refuses_a_form_naming_what_it_takes():
         ({(0, 1): (2.5, 3.0)}, TypeError, "goes to constrain="),
         ([1, 2], TypeError, "rx.contacts' modes"),
         ("Auto", TypeError, "rx.contacts' modes"),
+        ("PIPI", ValueError, "cannot hold"),
         (("HB", "hbond"), ValueError, r"unknown contact kind\(s\) \['hbond'\]"),
         (("PIPI",), ValueError, "cannot hold"),
         (Contact(kind="hbond", site_a=(0,), site_b=(1,), via=2), ValueError, "cannot hold"),  # a detector type
