@@ -394,6 +394,7 @@ def _relaxed_pairs(batch, coupling, params, unspecified, *, fixed=None):
             mol=endpoint._mol,
             cons=compose(endpoint.cons, bond_floors(endpoint.specification.mol, pairs)),
             record=endpoint._uff,
+            drawing=endpoint.specification.mol,
         )
         for endpoint, pairs in zip(batch, lacking, strict=True)
     ]

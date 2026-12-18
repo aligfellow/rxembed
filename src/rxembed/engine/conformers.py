@@ -231,6 +231,7 @@ class Conformers:
                     max_iters=max_iters,
                     conf_ids=relaxing,
                     record=self._uff,
+                    drawing=self.specification.mol,
                 )
                 self.energies.update({i: float(v) for i, v in zip(relaxing, e, strict=True)})
                 self.unrelaxed = [i for i in self.unrelaxed if i not in relaxing] + [
@@ -266,6 +267,7 @@ class Conformers:
                     max_iters=max_iters,
                     conf_ids=current,
                     record=record,
+                    drawing=self.specification.mol,
                 )
             except UFFTypingError as err:  # restrained_uff put `current` back on its seeds
                 restored.update({cid: Failure("uff", "UFF unavailable") for cid in current})
@@ -360,6 +362,7 @@ class Conformers:
             max_iters=0,
             conf_ids=ids,
             record=self._uff,
+            drawing=self.specification.mol,
         )
         self.energies = {i: float(v) for i, v in zip(ids, e, strict=True)}
 

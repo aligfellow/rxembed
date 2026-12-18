@@ -27,6 +27,68 @@ from rxembed.geometry.relax import (
 from tests.geometry_fixtures import embedded, placed
 
 
+@pytest.mark.parametrize("halogen", ["Cl", "Br", "I"])
+def test_a_two_coordinate_halonium_keeps_its_bent_geometry_and_charge(halogen):
+    smiles = f"c1ccc2c(c1)[{halogen}+]c1ccccc1-2"
+    ensemble = rx.embed(smiles, n=1, threads=1, seed=17, stereo="free").minimize()
+    assert ensemble.ids
+    atom = next(atom for atom in ensemble.mol.GetAtoms() if atom.GetSymbol() == halogen)
+    first, second = atom.GetNeighbors()
+    angle = GetAngleDeg(ensemble.mol.GetConformer(), first.GetIdx(), atom.GetIdx(), second.GetIdx())
+    assert 60 < angle < 130
+    assert atom.GetFormalCharge() == 1
+
+
+@pytest.mark.parametrize(
+    "smiles",
+    [
+        "C[I+](C)->[Pd+2](<-N)(<-[Cl-])<-[Cl-]",
+        "C[I+](C)<-[Pt](<-P(C)(C)C)(<-P(C)(C)C)<-P(C)(C)C",
+    ],
+)
+def test_a_coordinated_halonium_keeps_its_native_uff_objective(smiles):
+    selected = rx.isomers(smiles)[0]
+    single = rx.embed(selected, n=1, threads=1, seed=17, stereo="free").minimize()
+    pair = rx.coembed(selected, selected, n=1, threads=1, seed=17)
+    for ensemble in (single, pair.reactant, pair.product):
+        assert ensemble.ids
+        assert ensemble.energy_kind == "restrained UFF"
+        mol = ensemble.mol
+        iodine = next(atom for atom in mol.GetAtoms() if atom.GetSymbol() == "I")
+        assert iodine.GetDegree() == 3
+        assert iodine.GetFormalCharge() == 1
+        first, second = [a.GetIdx() for a in iodine.GetNeighbors() if a.GetSymbol() == "C"]
+        assert GetAngleDeg(mol.GetConformer(), first, iodine.GetIdx(), second) > 170
+
+
+def test_bent_halonium_excludes_d_block_metals_and_hypervalent_ions_and_ignores_zero_bonds():
+    from rxembed.geometry.relax import _bent_halonium
+
+    # Acyclic two-coordinate iodonium gets bent surrogate even with a ZERO contact bond.
+    acyclic = rx.embed("C[I+]C", n=1, threads=1, seed=17, stereo="free").minimize()
+    assert acyclic.ids
+    assert acyclic.energy_kind == "surrogate UFF"
+    mol = Chem.RWMol(acyclic.mol)
+    i_idx = next(a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "I")
+    c0, c1 = [n.GetIdx() for n in mol.GetAtomWithIdx(i_idx).GetNeighbors()]
+    assert 60 < GetAngleDeg(mol.GetConformer(), c0, i_idx, c1) < 130
+    o_idx = mol.AddAtom(Chem.Atom(8))
+    mol.AddBond(i_idx, o_idx, Chem.BondType.ZERO)
+    assert _bent_halonium(mol) == {i_idx}
+
+    # Mn+ has 7 outer electrons in RDKit's PeriodicTable but is a d-block metal, not a halonium.
+    mn = Chem.MolFromSmiles("C[Mn+]C")
+    assert not _bent_halonium(mn)
+
+    # H-suppressed hypervalent C[IH2+]C has GetDegree() == 2 but GetTotalNumHs() == 2 -> not two-coordinate.
+    hyper = Chem.MolFromSmiles("C[IH2+]C")
+    assert not _bent_halonium(hyper)
+
+    # Second-row fluoronium (F+) is left untouched.
+    fluoronium = Chem.MolFromSmiles("C[F+]C")
+    assert not _bent_halonium(fluoronium)
+
+
 def _sn2_core():
     """Return F0...C1-Cl2 drawn as two single bonds in a linear backside attack: a carbon UFF cannot type."""
     mol = embedded("[F-].CCl")

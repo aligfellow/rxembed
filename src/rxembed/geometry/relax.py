@@ -291,21 +291,51 @@ def _neutralise_charge_states(rw, indices):
     return rw
 
 
-def _uff_surrogate_graph(mol, cons):
+def _bent_halonium(mol):
+    """Return two-coordinate heavier main-group halonium centres whose native UFF angle is linear."""
+    halogen_electrons, two_bonds, min_z = 7, 2, 17
+    bent = set()
+    for atom in mol.GetAtoms():
+        z = atom.GetAtomicNum()
+        if (
+            z < min_z
+            or z not in _MAIN_GROUP_Z
+            or _PT.GetNOuterElecs(z) != halogen_electrons
+            or atom.GetFormalCharge() != 1
+            or atom.GetNumRadicalElectrons()
+            or atom.GetTotalNumHs()
+        ):
+            continue
+        bonds = [bond for bond in atom.GetBonds() if bond.GetBondType() != Chem.BondType.ZERO]
+        if len(bonds) == two_bonds and all(bond.GetBondType() == Chem.BondType.SINGLE for bond in bonds):
+            bent.add(atom.GetIdx())
+    return bent
+
+
+def _uff_surrogate_graph(mol, cons, bent):
     """Return ``(graph, cons, replacements)``: untypeable atoms swapped for typeable ones, bonds held at real radii.
 
-    A missing type takes its lighter congener, or carbon for a lone boron; a rejected charge state is neutralised. None
+    A missing type takes its lighter congener, or carbon for a lone boron. A two-coordinate halonium takes the bent
+    type of its isoelectronic chalcogen; a rejected charge state is neutralised. None
     when nothing needs a change or no swap types the graph.
     """
     missing = _uff_missing_atoms(mol, cons.phantoms)
     rejected = _rejected_charge_states(mol)
-    if not missing and not rejected:
+    if not missing and not rejected and not bent:
         return None
     rw = Chem.RWMol(mol)
     if rejected:
         rw = _neutralise_charge_states(rw, rejected)
     replacements = {idx: (mol.GetAtomWithIdx(idx).GetAtomicNum(),) * 2 for idx in rejected}
-    for idx in missing:
+    for idx in bent:
+        atom = rw.GetAtomWithIdx(idx)
+        number = atom.GetAtomicNum()
+        # The isoelectronic neutral chalcogen has a bent UFF type in the same period.
+        atom.SetAtomicNum(number - 1)
+        atom.SetFormalCharge(0)
+        atom.SetHybridization(Chem.HybridizationType.SP3)
+        replacements[idx] = (number, number - 1)
+    for idx in set(missing) - bent:
         atom = rw.GetAtomWithIdx(idx)
         real_z = atom.GetAtomicNum()
         surrogate_z = _LIGHTER_CONGENER.get(real_z)
@@ -355,19 +385,20 @@ def _uff_surrogate_graph(mol, cons):
     return out, replace(cons, distances=distances), replacements
 
 
-def _select_uff_graph(work, cons, frozen):
+def _select_uff_graph(work, cons, frozen, bent):
     """Return the least invasive private graph RDKit types, its constraints and typing changes, else raise.
 
     The native graph comes first, then a dative frozen core, then element surrogates; none raises `UFFTypingError`.
     """
+    if not bent:
+        for candidate, retyped in itertools.chain([(work, ())], _uff_core_graphs(work, frozen)):
+            if _uff_typeable(candidate, cons.phantoms) and not _rejected_charge_states(candidate):
+                return candidate, cons, retyped, {}
     for candidate, retyped in itertools.chain([(work, ())], _uff_core_graphs(work, frozen)):
-        if _uff_typeable(candidate, cons.phantoms) and not _rejected_charge_states(candidate):
-            return candidate, cons, retyped, {}
-    for candidate, retyped in itertools.chain([(work, ())], _uff_core_graphs(work, frozen)):
-        if (surrogate := _uff_surrogate_graph(candidate, cons)) is not None:
+        if (surrogate := _uff_surrogate_graph(candidate, cons, bent)) is not None:
             target, effective_cons, replacements = surrogate
             return target, effective_cons, retyped, replacements
-    missing = set(_uff_missing_atoms(work, cons.phantoms)) | _rejected_charge_states(work)
+    missing = set(_uff_missing_atoms(work, cons.phantoms)) | _rejected_charge_states(work) | bent
     names = ", ".join(atom_label(work, i) for i in sorted(missing)) or "unknown"
     raise UFFTypingError(f"UFF has unsupported atom types ({names}); use a different relaxation backend")
 
@@ -411,13 +442,14 @@ class UFFTarget(NamedTuple):
     replacements: dict
 
 
-def _uff_target(mol, cons, record):
+def _uff_target(mol, cons, record, *, drawing=None):
     """Return the `UFFTarget` of `mol` under `cons`, its typing changes reported to `record` (`_report_uff_typing`).
 
-    Centroids are materialised, metals retyped and the least invasive graph RDKit types is selected.
+    Select two-coordinate halonium from its drawing before typing the engine graph.
     """
     work = _ff_surrogate(materialise_phantoms(mol, cons.haptic), cons.metals, cons.phantoms)
-    target = UFFTarget(*_select_uff_graph(work, cons, set(cons.frozen)))
+    bent = _bent_halonium(mol if drawing is None else drawing)
+    target = UFFTarget(*_select_uff_graph(work, cons, set(cons.frozen), bent))
     target = target._replace(mol=_bent_bridges(target.mol, mol))
     _report_uff_typing(mol, target.retyped, target.replacements, record)
     return target
@@ -452,20 +484,22 @@ def restrained_uff(
     max_iters=MAX_ITERS,
     conf_ids=None,
     record=None,
+    drawing=None,
 ):
     """Minimise conformers `conf_ids` (default all) under `cons` and return their final energies.
 
     ``stiffness`` scales the distance, floor, stack, centroid and fix penalties; angle and dihedral walls stop at 1, and
     native UFF, target pulls and repairs are unchanged, so it does not scale the whole objective. Typing changes affect
     only a private graph. Any exception restores every selected conformer. ``record`` receives each conformer's
-    optimizer status and frames and the typing changes.
+    optimizer status and frames and the typing changes. ``drawing`` supplies chemical coordination if ``mol`` has
+    already lost its metal bonds in construction. Its atom order matches the engine graph.
     """
     confs = list(mol.GetConformers()) if conf_ids is None else [mol.GetConformer(int(i)) for i in conf_ids]
     out = UFFRecord() if record is None else record
     original = {conf.GetId(): conf.GetPositions().copy() for conf in confs}
     energies = []
     try:
-        target = _uff_target(mol, cons, out)
+        target = _uff_target(mol, cons, out, drawing=drawing)
         held = set(cons.frozen) >= set(range(target.mol.GetNumAtoms()))  # nothing is free, where RDKit's BFGS aborts
         for conf in confs:
             cid = conf.GetId()
@@ -574,11 +608,12 @@ class Coupling(NamedTuple):
 
 
 class Endpoint(NamedTuple):
-    """Hold one endpoint of a coupled relax: its engine Mol, its `Constraints` and the `UFFRecord` it reports to."""
+    """Hold one endpoint of a coupled relax and the drawing that supplies its coordination."""
 
     mol: Chem.Mol
     cons: Constraints
     record: UFFRecord
+    drawing: Chem.Mol | None = None
 
 
 class Joint(NamedTuple):
@@ -614,7 +649,9 @@ def coupled_uff(endpoints, coupling, ids, stiffness, params, *, fixed=None, rung
     ``score`` is the kept objective's, so a stiffer rung never reaches a score. A pair whose objective cannot be built
     or run keeps its start geometry with an infinite score; endpoint acceptance is the caller's.
     """
-    targets = [_uff_target(endpoint.mol, endpoint.cons, endpoint.record) for endpoint in endpoints]
+    targets = [
+        _uff_target(endpoint.mol, endpoint.cons, endpoint.record, drawing=endpoint.drawing) for endpoint in endpoints
+    ]
     results = {}
     for cid in ids:
         local = [target._replace(mol=Chem.Mol(target.mol, confId=cid)) for target in targets]

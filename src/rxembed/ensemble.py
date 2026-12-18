@@ -414,7 +414,14 @@ class Ensemble(Conformers):
                 dg_floors={},
             )
             try:  # settling is best-effort pre-conditioning; an RDKit BFGS divergence must not sink mc()
-                restrained_uff(mol, tgt, stiffness=BASE_STIFFNESS, conf_ids=[int(i) for i in group], record=record)
+                restrained_uff(
+                    mol,
+                    tgt,
+                    stiffness=BASE_STIFFNESS,
+                    conf_ids=[int(i) for i in group],
+                    record=record,
+                    drawing=self.specification.mol,
+                )
             except RuntimeError:
                 logger.debug("mc: seed-settle relax diverged on a group; keeping the raw seeds")
         return record
