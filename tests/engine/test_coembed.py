@@ -306,3 +306,12 @@ def test_coembed_keeps_bimolecular_and_contact_gripped_pairs_on_union():
     assert {record["seed_method"] for record in vaska.joint_results.values()} == {"union"}
     assert len(gripped) >= 1
     assert all(record["seed_method"] == "union" for pair in gripped for record in pair.joint_results.values())
+
+
+def test_coembed_relaxes_linear_three_ring_union_helper():
+    """A 1,2-shift across a triple bond forms a 3-ring union graph that cannot keep 180-degree ETK terms."""
+    r = Chem.AddHs(rx.parse_smiles("[C:1](#[N:2])[H:3]", remove_hs=False))
+    p = Chem.AddHs(rx.parse_smiles("[C-:1]#[N+:2][H:3]", remove_hs=False))
+    result = rx.coembed(r, p, spectator_atoms=[0, 1], n=2, seed=17, threads=1)
+    assert len(result) == 2
+    assert {record["seed_method"] for record in result.joint_results.values()} == {"union"}

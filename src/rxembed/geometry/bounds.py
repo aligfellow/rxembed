@@ -469,7 +469,9 @@ def _linearity_compatible_graph(mol, bounds, paths):
     """
     changes = {}
     for (i, j, k), order, lowered in paths:
-        if mol.GetAtomWithIdx(j).GetDegree() <= _LINEAR_DEGREE:
+        # A 3-ring around a linear bond (e.g. a 1,2-shift across a triple bond in a union graph) cannot satisfy
+        # native 180-degree angle terms at its ring vertices even if each individual pair window permits 180 deg.
+        if mol.GetAtomWithIdx(j).GetDegree() <= _LINEAR_DEGREE and mol.GetBondBetweenAtoms(i, k) is None:
             windows = [
                 (bounds[max(a, b), min(a, b)], bounds[min(a, b), max(a, b)]) for a, b in ((i, j), (j, k), (i, k))
             ]
