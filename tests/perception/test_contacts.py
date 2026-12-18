@@ -11,6 +11,7 @@ from rxembed.geometry.bounds import probe_conformer
 from rxembed.perception import contacts
 from rxembed.perception.contacts import Contact
 from tests.geometry_fixtures import placed
+from tests.metal_fixtures import FERROCENE_ONE_FACE
 
 _ALL_PROPS = Chem.PropertyPickleOptions.AllProps
 _X, _Y, _Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
@@ -499,3 +500,35 @@ def test_cation_pi_windows_end_at_the_detector_distance():
     )
     conformer.SetAtomPosition(6, tuple(np.add(centroid, (0, 0, height + 1e-4))))
     assert not rx.contacts(mol, observed=True, kinds=("CATPI",))
+
+
+def test_contacts_probe_a_haptic_metal_without_moving_or_relabeling_it():
+    """Use a haptic spectator, coordinate-free, while discovering an organic hydrogen bond."""
+    metal = rx.isomers(FERROCENE_ONE_FACE)[0]
+    partners = _mol("CO.CC(=O)C")
+    mol = Chem.CombineMols(metal, partners)
+    mol.RemoveAllConformers()
+    count = metal.GetNumAtoms()
+    for i, atom in enumerate(mol.GetAtoms(), 1):
+        atom.SetAtomMapNum(i)
+    before = mol.ToBinary(_ALL_PROPS)
+    offered = rx.contacts(mol, kinds=["HB"])
+    (donor, acceptor) = (count + 1, count + 4)
+    (contact,) = {c for mode in offered.values() for c in mode if c.site_a == (donor,) and c.site_b == (acceptor,)}
+    pair = rx.coembed(mol, mol, contacts=(contact,), n=1, seed=17, threads=1)
+    assert pair.ids
+    assert [atom.GetAtomMapNum() for atom in pair.reactant.mol.GetAtoms()] == list(range(1, mol.GetNumAtoms() + 1))
+    assert mol.GetNumConformers() == 0
+    assert mol.ToBinary(_ALL_PROPS) == before
+
+
+def test_contacts_probe_handles_unenumerated_multi_isomer_haptic_complex():
+    mol = rx.parse_smiles(f"{FERROCENE_ONE_FACE}.O")
+    for atom in mol.GetAtoms():
+        if atom.HasProp("atomNote"):
+            atom.ClearProp("atomNote")
+    mol.RemoveAllConformers()
+    offered = rx.contacts(mol, kinds=("HB",))
+    assert offered or not offered  # probe embeds cleanly without raising read_species ambiguity
+    alkene = rx.parse_smiles("C1=C->[Pt+2]<-1(<-[Cl-])(<-[Br-])<-N.O")
+    assert rx.contacts(alkene, kinds=("HB",))

@@ -12,10 +12,15 @@ import networkx as nx
 import numpy as np
 from rdkit import Chem
 
-from rxembed.geometry.bounds import probe_conformer
-from rxembed.geometry.constraints import canonical_key
-from rxembed.graph import frag_map
-from rxembed.utils import atom_label, flat_graph, require_mol
+from rxembed.engine.seeding import prepare, seed_conformers
+from rxembed.geometry.bounds import Sampling, probe_conformer
+from rxembed.geometry.constraints import canonical_key, resolve_core
+from rxembed.graph import bound_metals, frag_map, haptic_sites
+from rxembed.identity.arrangements import enumerate_isomers
+from rxembed.identity.reading import IsomerRequest, requested_centre
+from rxembed.identity.stereoisomers import StereoRequest
+from rxembed.metal.centres import canonical_metal_graph
+from rxembed.utils import atom_label, flat_graph, require_mol, with_conformers
 
 if TYPE_CHECKING:
     from xyzgraph.nci import NCIAnalyzer
@@ -212,10 +217,33 @@ def _rough(mol):
     """Return `mol` with the one conformer contact discovery reads: its first, else a probe at `_PROBE_SEED`.
 
     The geometry decides the sigma-hole apex, the rings xyzgraph reads and the ring radii.
+    A haptic face needs the embedding engine's centroid restraints, since its atomwise bonds overfill raw RDKit bounds.
     """
     if mol.GetNumConformers():
         return Chem.Mol(mol, False, mol.GetConformer().GetId())
-    work = probe_conformer(mol, _PROBE_SEED)
+    metals = bound_metals(mol)
+    graph = Chem.Mol(mol) if metals else mol
+    if metals:
+        Chem.GetSymmSSSR(graph)
+    haptic = any(
+        len(site) > 1
+        for metal in metals
+        for site in haptic_sites(graph, (atom.GetIdx() for atom in graph.GetAtomWithIdx(metal).GetNeighbors()))
+    )
+    if haptic:
+        sampling = Sampling(seed=_PROBE_SEED, threads=1)
+        normalised = canonical_metal_graph(graph)
+        stereo = StereoRequest.parse("free", one_species=True).on(normalised)
+        request = IsomerRequest(stereo=stereo, center=requested_centre(normalised, None), pins=resolve_core(normalised))
+        try:
+            species = enumerate_isomers(normalised, request)[0]
+            prepared = prepare(species, request.pins, params=sampling.params)
+            seeds = seed_conformers(prepared.mol, prepared.cons, species, 1, sampling)
+            work = with_conformers(mol, seeds.mol, seeds.ids) if seeds.ids else None
+        except (IndexError, ValueError):
+            work = probe_conformer(graph, _PROBE_SEED)
+    else:
+        work = probe_conformer(graph, _PROBE_SEED)
     if work is None:
         raise ValueError("could not embed a probe conformer to read contacts on; pass a Mol with a conformer")
     return work

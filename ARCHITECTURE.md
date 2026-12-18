@@ -52,7 +52,8 @@ flowchart TD
 ```
 
 - Enumeration gives species, not conformers, after symmetry and feasibility screens.
-- Preparation recompiles around retained soft contacts when they change which donors are independent.
+- Preparation recompiles around retained soft contacts when they change which donors are independent. A contact
+  probe for a haptic complex draws one seed with the same coordination constraints and reads it on the input graph.
 - Recovery never changes the `Constraints` or the gates; a required failure raises and a permitted one keeps its
   reason.
 - Conformer search (`mc`) re-enters relaxation, acceptance and selection under the same species.
