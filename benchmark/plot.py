@@ -214,7 +214,7 @@ def _sample_pass_fail(coverage, id_status):
     return pass_counts, fail_counts, totals
 
 
-def _coverage_panel(ax, panel, pop, pop_total, samp_pass, samp_fail, samp_total):
+def _coverage_panel(ax, panel, pop, pop_total, *, samp_pass, samp_fail, samp_total):
     """Draw one coverage small multiple: population fraction (grey) next to the sample fraction, the
     sample stacked pass (teal) under fail (maroon).
     """  # noqa: D205
@@ -262,9 +262,9 @@ def plot_coverage(coverage, rows, out):
             panel,
             p["population"],
             p["population_total"],
-            pass_counts[panel],
-            fail_counts[panel],
-            samp_totals[panel],
+            samp_pass=pass_counts[panel],
+            samp_fail=fail_counts[panel],
+            samp_total=samp_totals[panel],
         )
 
     fig = plt.figure(figsize=(14, 13))
