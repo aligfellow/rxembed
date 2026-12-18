@@ -21,7 +21,7 @@ search = ["openconf>=0.0.17"]
 workflow = ["scikit-learn", "scipy", "matplotlib"]
 
 [project.urls]
-homepage = "https://github.com/aligfellow/rxembed"
+homepage = "https://github.com/jensengroup/rxembed"
 
 [tool.setuptools.packages.find]
 where = ["src"]

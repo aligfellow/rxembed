@@ -4,19 +4,19 @@ rxembed generates 3D conformers around requested geometry: distances, angles, ri
 coordination polyhedra and non-covalent contacts. It edits RDKit's distance bounds before embedding and holds
 the constraints through a restrained UFF relaxation.
 
-[![License](https://img.shields.io/github/license/aligfellow/rxembed)](https://github.com/aligfellow/rxembed/LICENSE)
+[![License](https://img.shields.io/github/license/jensengroup/rxembed)](https://github.com/jensengroup/rxembed/LICENSE)
 [![Powered by: uv](https://img.shields.io/badge/-uv-purple)](https://docs.astral.sh/uv)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Typing: ty](https://img.shields.io/badge/typing-ty-EFC621.svg)](https://github.com/astral-sh/ty)
-[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/aligfellow/rxembed/ci.yml?branch=main&logo=github-actions)](https://github.com/aligfellow/rxembed/actions)
-[![Codecov](https://img.shields.io/codecov/c/github/aligfellow/rxembed)](https://codecov.io/gh/aligfellow/rxembed)
+[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/jensengroup/rxembed/ci.yml?branch=main&logo=github-actions)](https://github.com/jensengroup/rxembed/actions)
+[![Codecov](https://img.shields.io/codecov/c/github/jensengroup/rxembed)](https://codecov.io/gh/jensengroup/rxembed)
 
 ## Installation
 
 rxembed is not yet on PyPI. Install it from a clone:
 
 ```bash
-git clone https://github.com/aligfellow/rxembed.git
+git clone https://github.com/jensengroup/rxembed.git
 cd rxembed
 pip install .                     # base: NumPy, RDKit, NetworkX and xyzgraph
 pip install '.[workflow]'         # adds pruning, representatives and plots

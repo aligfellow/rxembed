@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "rxembed: Constrained conformer embedding for reactive chemistry"
 version: 0.1.3
-url: "https://github.com/aligfellow/rxembed"
+url: "https://github.com/jensengroup/rxembed"
 authors:
   - given-names: "Alister S."
     family-names: "Goodfellow"
