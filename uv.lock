@@ -1362,7 +1362,7 @@ dev = [
     { name = "pre-commit", specifier = ">=3.5.0" },
     { name = "pytest", specifier = ">=8.3.5" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
-    { name = "ruff", specifier = ">=0.14.14" },
+    { name = "ruff", specifier = ">=0.17.8" },
     { name = "rxembed", extras = ["search", "workflow"] },
     { name = "ty", specifier = ">=0.0.14" },
 ]

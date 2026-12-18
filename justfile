@@ -2,6 +2,10 @@
 check: lint type test
 
 lint:
+    uv run ruff format --check src tests benchmark
+    uv run ruff check src tests benchmark
+
+fix:
     uv run ruff format src tests benchmark
     uv run ruff check --fix src tests benchmark
 

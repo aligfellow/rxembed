@@ -32,7 +32,7 @@ dev = [
     "pre-commit>=3.5.0",
     "pytest>=8.3.5",
     "pytest-cov>=5.0.0",
-    "ruff>=0.14.14",
+    "ruff>=0.17.8",
     "ty>=0.0.14",
 ]
 notebooks = ["ipykernel", "xyzrender>=0.3.8"]
