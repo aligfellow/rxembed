@@ -64,10 +64,9 @@ flowchart TD
 ## Coembedding
 
 Both endpoints share one mapped atom order and grow from one seed of a union graph whose changing bonds have zero
-order, falling back to an endpoint's own seeds when no union seed passes. Each endpoint relaxes on its own chemical
-graph, coupled atom by atom to its partner, and a pair is kept only when both pass their gates. `fixed=` holds one
-supplied endpoint in its frame and builds the other there. rxts owns reaction mapping and TS scanning and takes a
-`Coembedded`.
+order. Each endpoint relaxes on its own chemical graph, coupled atom by atom to its partner, and a pair is kept only
+when both pass their gates. `fixed=` holds one supplied endpoint in its frame and builds the other there. rxts owns
+reaction mapping and TS scanning and takes a `Coembedded`.
 
 ## Owners
 

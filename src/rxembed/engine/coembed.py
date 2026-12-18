@@ -19,17 +19,18 @@ from rdkit.Chem import rdMolTransforms
 from rxembed.engine.acceptance import EmbeddingError, Failure, conformer_misses, describe_groups, group_failures
 from rxembed.engine.atom_mapping import bond_sides, point_inversion_branches, site_motions
 from rxembed.engine.conformers import BASE_STIFFNESS, RUNGS, Conformers, repeated_rejection
-from rxembed.engine.seeding import REPLACEMENT_FACTOR, prepare, seed_conformers, seed_takes_shape
-from rxembed.geometry.bounds import seed_bounds, seed_coordinates, seed_count
+from rxembed.engine.seeding import REPLACEMENT_FACTOR, prepare, reflect, seed_takes_shape
+from rxembed.geometry.bounds import MAX_SEED_COUNT, seed_bounds, seed_coordinates, seed_count
 from rxembed.geometry.constraints import Constraints, compose, resolve_core
 from rxembed.geometry.relax import Coupling, Endpoint, coupled_uff
-from rxembed.graph import metal_indices
+from rxembed.graph import frag_map, metal_indices
 from rxembed.identity.smiles_io import canonical_notes, species_rankings
 from rxembed.identity.species import retold_centres
 from rxembed.identity.stereoisomers import unassigned_centres
 from rxembed.metal.distances import bond_floors
 from rxembed.metal.polyhedra import VACANT, vertex_dirs
 from rxembed.metal.sphere import LigandFacts
+from rxembed.metal.stereo import face_orientations
 from rxembed.stereo import apply_point_stereo, stereo_from_3d
 from rxembed.utils import TETRAHEDRAL_TAGS, atom_label, dihedral_angle, remove_bond, with_conformers
 
@@ -143,14 +144,29 @@ def _fixed_pair(endpoints, coupling, params, sampling, fixed):
     return batch, provenance
 
 
+def _pair_seed_count(endpoints, need, *, oversample):
+    """Return how many union seeds to draw for `need` pairs, scaling with distinct metal hands and wound faces."""
+    if not any(owner.species.centres for owner in endpoints):
+        return min(MAX_SEED_COUNT, need)
+    handed = {state.atom for owner in endpoints for state, _sites in owner.specification.centres if state.hand}
+    faces = {}
+    for owner in endpoints:
+        mol = owner._mol
+        for state, sites in owner.specification.centres:
+            for dummy in sites.winding:
+                classes = owner.specification.face_classes[state.atom]
+                key = (state.atom, frozenset(sites.haptic[dummy]))
+                faces[key] = max(faces.get(key, 1), len(face_orientations(mol, sites.haptic[dummy], classes)))
+    states = (2 ** len(handed)) * math.prod(faces.values())
+    base = REPLACEMENT_FACTOR * need if oversample else need
+    return min(MAX_SEED_COUNT, max(base, states * need))
+
+
 def seed_paired_conformers(endpoints, coupling, n, params, sampling, *, oversample=True):
-    """Return the endpoints with prepared shared seeds, and each pair's provenance, over four attempts at most.
+    """Return the endpoints with prepared shared union seeds, and each pair's provenance, over four attempts at most.
 
-    Each attempt draws new seeds from the endpoints' union graph.
-
-    When no union seed has passed by the last attempt, that attempt seeds one endpoint instead, without CPCI: some
-    unions, such as a catalyst's contact grips with ZERO-order changes, have bounds native seeding cannot embed.
-    `oversample` draws four times the missing pairs for a metal species, whose seeds miss its arrangement more often.
+    Each attempt draws new seeds from the endpoints' ZERO-order union graph. `oversample` scales the draw for metal
+    species by their distinct handed centres and wound haptic faces, since raw seeds miss metal arrangements more often.
     """
     kept, provenance, last = None, {}, None
     for attempt in range(_PAIR_ROUNDS):
@@ -158,10 +174,9 @@ def seed_paired_conformers(endpoints, coupling, n, params, sampling, *, oversamp
         if need <= 0:
             break
         trial = sampling.retry("coembed seed", attempt)
-        count = REPLACEMENT_FACTOR * need if oversample and any(owner.species.centres for owner in endpoints) else need
-        union = kept is not None or attempt < _PAIR_ROUNDS - 1
+        count = _pair_seed_count(endpoints, need, oversample=oversample)
         try:
-            shared, ids = (seed_union_conformers if union else seed_endpoint_conformers)(endpoints, count, trial)
+            shared, ids = seed_union_conformers(endpoints, count, trial)
             batch = _shared_pair(endpoints, shared, ids, coupling, trial)
             _prepare_pairs(batch, params, need)
         except (EmbeddingError, RuntimeError) as error:
@@ -174,9 +189,9 @@ def seed_paired_conformers(endpoints, coupling, n, params, sampling, *, oversamp
                 provenance[cid] = {
                     "seed": trial.seed,
                     "source_id": source,
-                    "seed_method": "union" if union else "endpoint",
-                    "seed_bounds": "average" if union else "endpoint",
-                    "seed_cpci": union and trial.params.native is None,
+                    "seed_method": "union",
+                    "seed_bounds": "average",
+                    "seed_cpci": trial.params.native is None,
                 }
     if kept is None:
         raise EmbeddingError("coembed: no shared seed passed preparation; try another seed=") from last
@@ -288,8 +303,10 @@ def _union_graph(endpoints, left, right, changed):
 def seed_union_conformers(endpoints, n, sampling):
     """Embed averaged compatible endpoint windows and disjoint-window hulls on one ZERO-order union graph.
 
-    CPCI attracts changing edges with -1 and repels unbonded outer atoms of forming/breaking edge pairs with +1.
-    Endpoint chemical graphs remain authoritative; caller-supplied native parameters retain their own CPCI.
+    Inter-fragment forming and breaking pairs are capped at the larger endpoint lower bound so unbonded fragment boxes
+    do not wash out the ZERO-order encounter bounds. CPCI attracts changing edges with -1 and repels unbonded outer
+    atoms of forming/breaking edge pairs with +1. Endpoint chemical graphs remain authoritative; caller-supplied native
+    parameters retain their own CPCI.
     """
     left, right, changed = _bond_graphs([owner.specification.mol for owner in endpoints])
     union = _union_graph(endpoints, left, right, changed)
@@ -298,6 +315,13 @@ def seed_union_conformers(endpoints, n, sampling):
     compatible = np.maximum(*lowers) <= np.minimum(*uppers)
     lower = np.where(compatible, 0.5 * (lowers[0] + lowers[1]), np.minimum(*lowers))
     upper = np.where(compatible, 0.5 * (uppers[0] + uppers[1]), np.maximum(*uppers))
+    frags = [frag_map(owner.specification.mol) for owner in endpoints]
+    for a, b in left.keys() ^ right.keys():
+        if not compatible[a, b] and (frags[0][a] != frags[0][b] or frags[1][a] != frags[1][b]):
+            cap = float(max(lowers[0][a, b], lowers[1][a, b]))
+            if cap < upper[a, b]:
+                upper[a, b] = upper[b, a] = cap
+    bm = np.triu(upper, 1) + np.tril(lower, -1)
     cpci = dict.fromkeys(changed, -1.0)
     repelled = {
         tuple(sorted(set(first) ^ set(second)))
@@ -307,23 +331,44 @@ def seed_union_conformers(endpoints, n, sampling):
     }
     cpci.update(dict.fromkeys(repelled - left.keys() - right.keys(), 1.0))
     cons = Constraints(
-        distances={(i, j): (float(lower[i, j]), float(upper[i, j])) for i in range(real) for j in range(i + 1, real)},
         seed_cpci=cpci,
         metals=endpoints[0].cons.metals | endpoints[1].cons.metals,
         conjugation=False,
     )
-    with rdBase.BlockLogs():  # UFF cannot type the union's changing atoms and says so; every pair is set above
-        return union, seed_coordinates(union, cons, n, sampling)
+    exempt = changed | endpoints[0].cons.distances.keys() | endpoints[1].cons.distances.keys()
+    with rdBase.BlockLogs():  # UFF cannot type the union's changing atoms and says so; bounds come from both endpoints
+        return union, seed_coordinates(union, cons, n, sampling, bounds=bm, exempt=exempt)
 
 
-def seed_endpoint_conformers(endpoints, n, sampling):
-    """Seed the endpoint with more bonds and fewer haptic sites, without generated CPCI, when no union seed passes."""
-    side = max((0, 1), key=lambda k: (endpoints[k]._mol.GetNumBonds(), -len(endpoints[k].cons.haptic), -k))
-    owner = endpoints[side]
-    cons = replace(owner.cons, conjugation=False, seed_cpci={})
-    seeds = seed_conformers(Chem.Mol(owner._mol), cons, owner.species, n, sampling)
-    seeds.require(owner.species, cons)
-    return seeds.mol, seeds.ids
+def _mirror_shared_seeds(batch):
+    """Reflect both endpoints of a shared seed in lockstep when doing so clears every metal hand, face and stereo miss.
+
+    Both endpoints move together as one rigid mirror image, so shared spectators stay aligned; a reflection that leaves
+    any hand, face, point or axial miss on either side is put back.
+    """
+    if any(endpoint.cons.frozen or endpoint.cons.dihedrals for endpoint in batch):
+        return
+    checked = {"hand", "face", "point", "axis"}
+    for cid in batch[0].ids:
+        before = [
+            miss
+            for endpoint in batch
+            for miss in conformer_misses(endpoint.specification, endpoint._mol, cid)
+            if miss.kind in checked
+        ]
+        if not before:
+            continue
+        for endpoint in batch:
+            reflect(endpoint._mol, cid)
+        after = [
+            miss
+            for endpoint in batch
+            for miss in conformer_misses(endpoint.specification, endpoint._mol, cid)
+            if miss.kind in checked
+        ]
+        if after:
+            for endpoint in batch:
+                reflect(endpoint._mol, cid)
 
 
 def _shared_pair(endpoints, shared, ids, coupling, sampling, *, fixed=None):
@@ -338,6 +383,10 @@ def _shared_pair(endpoints, shared, ids, coupling, sampling, *, fixed=None):
             owner, _mol=with_conformers(owner._mol, shared, ids), ids=list(ids), cons=cons, sampling=sampling
         )
         endpoint._coordinates_changed()
+        batch.append(endpoint)
+    if fixed is None:
+        _mirror_shared_seeds(batch)
+    for side, endpoint in enumerate(batch):
         if side != fixed:
             for cid in endpoint.ids:
                 restored = endpoint._restored_mol(cid)
@@ -346,13 +395,14 @@ def _shared_pair(endpoints, shared, ids, coupling, sampling, *, fixed=None):
             last = None
             for cid in endpoint.ids:
                 try:
-                    endpoint.cons = stereo_restraints(endpoint._restored_mol(cid), endpoint.species.stereo, cons)
+                    endpoint.cons = stereo_restraints(
+                        endpoint._restored_mol(cid), endpoint.species.stereo, endpoint.cons
+                    )
                     break
                 except ValueError as error:
                     last = error
             else:
                 raise EmbeddingError(str(last)) from last
-        batch.append(endpoint)
     return batch
 
 

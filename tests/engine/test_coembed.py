@@ -277,3 +277,32 @@ def test_coembed_seeds_a_metal_eta2_alkyne_reaction_on_the_union_graph():
 
     assert len(result) == 1
     assert {record["seed_method"] for record in result.joint_results.values()} == {"union"}
+
+
+def test_coembed_keeps_bimolecular_and_contact_gripped_pairs_on_union():
+    """Bimolecular encounter bounds and negative-CPCI AIO seeding keep metal and contact-gripped pairs on union."""
+    vaska_r = rx.isomers(
+        Chem.AddHs(
+            rx.parse_smiles("[Cl-:1]->[Ir+:2](<-[C-:3]#[O+:4])(<-[PH3:5])<-[PH3:6].[H:7][H:8]", remove_hs=False)
+        ),
+        geometry="SPL",
+    )[0]
+    vaska_p = rx.isomers(
+        Chem.AddHs(
+            rx.parse_smiles(
+                "[Cl-:1]->[Ir+3:2](<-[C-:3]#[O+:4])(<-[PH3:5])(<-[PH3:6])(<-[H-:7])<-[H-:8]", remove_hs=False
+            )
+        ),
+        geometry="OCT",
+    )[0]
+    urea_sn2 = (
+        "[O:1]=[C:2]([NH:3][CH3:4])[NH:5][CH3:6].[CH3:7][Br:8].[Cl-:9]",
+        "[O:1]=[C:2]([NH:3][CH3:4])[NH:5][CH3:6].[CH3:7][Cl:9].[Br-:8]",
+    )
+    vaska = rx.coembed(vaska_r, vaska_p, n=1, seed=1, threads=1)
+    gripped = rx.coembed(*urea_sn2, contacts="HB", n=1, seed=1, threads=1)
+
+    assert len(vaska) == 1
+    assert {record["seed_method"] for record in vaska.joint_results.values()} == {"union"}
+    assert len(gripped) >= 1
+    assert all(record["seed_method"] == "union" for pair in gripped for record in pair.joint_results.values())

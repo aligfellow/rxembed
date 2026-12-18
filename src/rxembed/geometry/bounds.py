@@ -384,16 +384,18 @@ def _write(mol, cons, params=None):
     return ctx
 
 
-def _feasible_bounds(mol, cons, params=None):
-    """Build smoothed seed bounds, naming in a log message the pair a repair touched.
+def _smooth_bounds(mol, bm, cons, written_pairs=()):
+    """Triangle-smooth `bm` in place, naming in a log message the pair a repair touched.
 
     A positive tolerance, a fraction of the upper bound, lets RDKit repair crossed bounds by raising the upper bound to
     the lower; each retry starts from the written matrix. A repair shapes only the seeds, never the constraints the
     relax and gates use. A requested window it moved is named first, since only that is actionable, and only a caller's
     own ``fix`` or ``constrain`` pair warns.
     """
-    ctx = _write(mol, cons, params)
-    bm, written = ctx.bm, ctx.bm.copy()
+    n_atoms = mol.GetNumAtoms()
+    if bm.shape != (n_atoms, n_atoms):
+        raise ValueError(f"bounds shape {bm.shape} does not match the {n_atoms}-atom seeding graph")
+    written = bm.copy()
     tol = 0.0
     while not DistanceGeometry.DoTriangleSmoothing(bm, tol):
         tol = 1.2 * tol + 0.02
@@ -404,7 +406,7 @@ def _feasible_bounds(mol, cons, params=None):
         return bm  # no triangle contradiction detected; full embedding and validation are still required
     diff = np.abs(np.asarray(bm, float) - written)
     changed = np.triu(np.maximum(diff, diff.T), 1)  # either bound moving counts, so fold lower onto upper
-    requested = [canonical_key((i, j)) for i, j in ctx.pairs]
+    requested = [canonical_key((i, j)) for i, j in written_pairs]
     named = max(requested, key=lambda p: changed[p], default=None)
     if named is None or changed[named] == 0.0:
         named = tuple(int(x) for x in np.unravel_index(np.argmax(changed), changed.shape))
@@ -415,6 +417,12 @@ def _feasible_bounds(mol, cons, params=None):
         float(changed[named]),
     )
     return bm
+
+
+def _feasible_bounds(mol, cons, params=None):
+    """Build and triangle-smooth seed bounds for `mol` under `cons`."""
+    ctx = _write(mol, cons, params)
+    return _smooth_bounds(mol, ctx.bm, cons, ctx.pairs)
 
 
 def _bring_real_confs(mol, work, ids):
@@ -495,11 +503,12 @@ def seed_bounds(mol, cons, sampling):
     return _feasible_bounds(materialise_phantoms(mol, cons.haptic), _bounds_constraints(cons, sampling.params), native)
 
 
-def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
+def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True, bounds=None, exempt=None):
     """Return the ids of up to `n` DG seeds drawn from edited bounds onto `mol`, replacing its conformers.
 
-    Seeds with an intact ligand graph come first. An explicit native model keeps its own search. An RDKit timeout raises
-    `TimeoutError`.
+    Seeds with an intact ligand graph come first. An explicit native model keeps its own search. `bounds` supplies a
+    prebuilt bounds matrix (such as a union matrix) to smooth directly, and `exempt` names pairs excluded from the
+    intact-seed bonding check. An RDKit timeout raises `TimeoutError`.
     """
     work = materialise_phantoms(mol, cons.haptic)  # transient centroid dummies for a haptic face; `mol` else
     edits_bounds = bool(cons.distances or cons.angles or cons.planes or cons.coplanar)
@@ -514,7 +523,10 @@ def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
         if cons.seed_cpci:
             p.SetCPCI(dict(cons.seed_cpci))
     multi_fragment = len(Chem.GetMolFrags(work)) > 1
-    if embed_params is not None or edits_bounds or multi_fragment:
+    if bounds is not None:
+        bm = _smooth_bounds(work, np.array(bounds, dtype=float, copy=True, order="C"), cons)
+        p.SetBoundsMat(bm)
+    elif embed_params is not None or edits_bounds or multi_fragment:
         # Always replace a supplied object's matrix: it may belong to a previous candidate or helper graph.
         bm = _feasible_bounds(work, _bounds_constraints(cons, params), p)
         p.SetBoundsMat(bm)  # a custom (edited) bounds matrix
@@ -533,17 +545,19 @@ def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
         previous.update(
             {n: getattr(p, n) for n in ("maxIterations", "basinThresh", "initialEmbeddingMode") if hasattr(p, n)}
         )
+    phases = _ATTRACTIVE_PHASES if any(value < 0 for value in cons.seed_cpci.values()) else _SEED_PHASES
     try:
         for name, value in overrides.items():
             setattr(p, name, value)
-        ids = _embed_batch(work, search_count, p, model=params, bounds=bm)
+        ids = _embed_batch(work, search_count, p, model=params, bounds=bm, phases=phases)
     finally:
         for name, value in previous.items():
             setattr(p, name, value)
     # Stereo selection may stop after its first match. Try intact seeds before repairable candidates.
+    constrained = cons.distances if exempt is None else (cons.distances.keys() | exempt)
     ids.sort(
         key=lambda cid: (
-            bonding_failure(work, cid, clash_tol=0.0, exclude=cons.frozen, constrained=cons.distances) is not None
+            bonding_failure(work, cid, clash_tol=0.0, exclude=cons.frozen, constrained=constrained) is not None
         )
     )
     if work is not mol:  # discard the phantom: bring only the real-atom coords back onto the real molecule
@@ -555,16 +569,18 @@ def seed_coordinates(mol, cons, n, sampling, *, enforce_chirality=True):
 # starts, fast where AIO's starts fail (a Mn H2 complex), then AIO from random starts, which holds where legacy
 # refinement cannot (an eta2 alkyne on Os)
 _SEED_PHASES = ((False, False), (True, True), (False, True))
+# RDKit's legacy DG ignores negative (attractive) CPCI terms, so attractive seeds try AIO random starts before legacy.
+_ATTRACTIVE_PHASES = ((False, False), (False, True), (True, True))
 
 
-def _embed_batch(mol, n, params, *, model, bounds=None):
+def _embed_batch(mol, n, params, *, model, bounds=None, phases=_SEED_PHASES):
     """Keep native seeds, retrying a compatible helper graph only after total failure of the automatic model."""
     previous = {
         name: getattr(params, name)
         for name in ("useLegacyImplementation", "useRandomCoords", "clearConfs", "basinThresh", "initialEmbeddingMode")
         if hasattr(params, name)
     }
-    ids = _seed_phases(mol, n, params, fallback=model.native is None)
+    ids = _seed_phases(mol, n, params, fallback=model.native is None, phases=phases)
     if ids or model.native is not None or model.knowledge is not None:
         return ids
     paths = [
@@ -582,13 +598,13 @@ def _embed_batch(mol, n, params, *, model, bounds=None):
         setattr(params, name, value)
     params.SetBoundsMat(bounds)
     logger.info("DG: no native seeds; retrying a helper graph compatible with the bounds")
-    ids = _seed_phases(work, n, params, fallback=True)
+    ids = _seed_phases(work, n, params, fallback=True, phases=phases)
     _bring_real_confs(mol, work, ids)
     return ids
 
 
-def _seed_phases(mol, n, params, *, fallback):
-    """Draw a native batch through `_SEED_PHASES`, each later phase drawing only the shortfall.
+def _seed_phases(mol, n, params, *, fallback, phases=_SEED_PHASES):
+    """Draw a native batch through `phases`, each later phase drawing only the shortfall.
 
     Successes stay on one Mol so pruning spans every phase, and each samples with the same seed. An explicit native
     model has no fallback, and a timeout raises without retrying.
@@ -596,7 +612,7 @@ def _seed_phases(mol, n, params, *, fallback):
     ids = []
     isolated_h = any(a.GetAtomicNum() == 1 and not a.GetDegree() for a in mol.GetAtoms())
     with rdBase.BlockLogs() if isolated_h else nullcontext():
-        for phase, (legacy, random) in enumerate(_SEED_PHASES if fallback else _SEED_PHASES[:1]):
+        for phase, (legacy, random) in enumerate(phases if fallback else phases[:1]):
             if phase:
                 refinement = "legacy" if legacy else "AIO"
                 logger.info("DG: kept %d/%d seeds; trying %s refinement from random starts", len(ids), n, refinement)

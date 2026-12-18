@@ -338,3 +338,40 @@ def test_zero_order_contact_on_triple_bond_seeds_without_linear_conflict():
         mol = rw.GetMol()
         mol.UpdatePropertyCache(strict=False)
         assert bnd.seed_coordinates(mol, Constraints(), 1, bnd.Sampling(seed=1, threads=1)) == [0], smiles
+
+
+def test_prebuilt_bounds_and_attractive_cpci_try_aio_random_before_legacy(monkeypatch):
+    """Prebuilt bounds smooth directly without mutating caller input, and negative CPCI tries AIO random first."""
+    ethane = _graph("CC")
+    sampling = bnd.Sampling(seed=1, threads=1, params=bnd.EmbedParams(prune_rms=-1.0))
+    bm = bnd.seed_bounds(ethane, Constraints(distances={(0, 1): (2.2, 2.4)}), sampling)
+    original = bm.copy()
+    ids = bnd.seed_coordinates(ethane, Constraints(), 2, sampling, bounds=bm, exempt={(0, 1)})
+    np.testing.assert_array_equal(bm, original)
+    assert len(ids) == 2
+    assert all(
+        2.0
+        < np.linalg.norm(ethane.GetConformer(cid).GetPositions()[0] - ethane.GetConformer(cid).GetPositions()[1])
+        < 2.6
+        for cid in ids
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        bnd.seed_coordinates(ethane, Constraints(), 1, sampling, bounds=np.zeros((2, 2)))
+
+    seen = []
+    real_embed = bnd.rdDistGeom.EmbedMultipleConfs
+
+    def trace_embed(mol, count, params):
+        seen.append((bool(params.useLegacyImplementation), bool(params.useRandomCoords)))
+        if len(seen) == 1:
+            return []  # force retry into phase 1
+        return real_embed(mol, count, params)
+
+    monkeypatch.setattr(bnd.rdDistGeom, "EmbedMultipleConfs", trace_embed)
+    assert bnd.seed_coordinates(
+        _graph("C.C"),
+        Constraints(distances={(0, 1): (2.5, 3.5)}, seed_cpci={(0, 1): -1.0}),
+        1,
+        bnd.Sampling(seed=1, threads=1),
+    ) == [0]
+    assert seen[:2] == [(False, False), (False, True)]
