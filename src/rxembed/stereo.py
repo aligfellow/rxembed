@@ -22,11 +22,13 @@ from rxembed.utils import (
     flat_ranks,
     mirror_tag,
     remove_bond,
+    skeleton,
     tetrahedral_perception,
     without_zero_bonds,
 )
 
 _MIN_POINT_BRANCHES = 3
+_TETRAHEDRAL_DEGREE = 4
 _CHELATE_LOCK_BONDS = 3  # axis atom, ortho atom, donor, metal
 _MIN_BLOCKED_ORTHO_CONNECTIONS = 3  # the ring's two and a substituent or fusion
 _MIN_BRIDGE_METALS = 2
@@ -199,6 +201,35 @@ def _matching_graph(side, points=None, pairs=None):
     return key
 
 
+def _fixed_inversion(query, target, points):
+    """Reject opposite tetrahedral tags when no symmetry can exchange their carriers."""
+    if not points or query.GetNumAtoms() != target.GetNumAtoms():
+        return False
+
+    def indexed(mol):
+        return [(a.GetAtomicNum(), a.GetIsotope(), tuple(n.GetIdx() for n in a.GetNeighbors())) for a in mol.GetAtoms()]
+
+    ranks = None
+    for index in points:
+        a, b = query.GetAtomWithIdx(index), target.GetAtomWithIdx(index)
+        if a.GetChiralTag() == b.GetChiralTag() or b.GetChiralTag() not in TETRAHEDRAL_TAGS:
+            continue
+        if a.GetDegree() != _TETRAHEDRAL_DEGREE:
+            continue
+        if any(bond.GetBondType() != Chem.BondType.SINGLE for atom in (a, b) for bond in atom.GetBonds()):
+            continue
+        if ranks is None:
+            # Tags refer to neighbour order. Ignore bond orders, maps and attached H counts
+            # so that every possible symmetry of the matching graph remains available.
+            if indexed(query) != indexed(target):
+                return False
+            ranks = flat_ranks(skeleton(query))
+        neighbours = {ranks[n.GetIdx()] for n in a.GetNeighbors()}
+        if ranks.count(ranks[index]) == 1 and len(neighbours) == _TETRAHEDRAL_DEGREE:
+            return True
+    return False
+
+
 def stereo_symmetry(specified_mol, observed_mol, specified):
     """Return the atom order mapping specified stereo onto observed stereo by graph symmetry, or None.
 
@@ -208,8 +239,11 @@ def stereo_symmetry(specified_mol, observed_mol, specified):
     points = {idx for idx in specified.points if specified_mol.GetAtomWithIdx(idx).GetChiralTag() in TETRAHEDRAL_TAGS}
     query = _matching_graph(specified_mol, points, specified.bonds)
     target = _matching_graph(observed_mol)
+    if _fixed_inversion(query, target, points):
+        return None
     params = Chem.SubstructMatchParameters()
     params.useChirality = True
+    params.maxMatches = 1
     params.atomProperties = ["_rxembedMatch"]
     match = target.GetSubstructMatch(query, params)
     if not match:

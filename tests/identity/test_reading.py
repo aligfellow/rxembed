@@ -234,6 +234,20 @@ def test_each_verb_reads_one_identity_from_each_representation():
     assert not failed, "\n".join(failed)
 
 
+def test_fixed_hand_beside_symmetric_substituents():
+    """Reject the reflected centre even among many equivalent methyl hydrogens."""
+    mol = embedded("CC(C)(C)c1cc(C(C)(C)C)cc(C(C)(C)C)c1[C@H](F)Cl")
+    rx.identity(mol)
+    with pytest.raises(ValueError, match="disagree"):
+        rx.identity(_mirrored(mol))
+
+
+def test_reflection_can_exchange_equivalent_arms():
+    """Keep the mirror when the central point can exchange two arms."""
+    mol = embedded("C[C@@H](O)[C@@H](O)[C@H](C)O", seed=42)
+    assert rx.identity(_mirrored(mol)) == rx.identity(mol)
+
+
 def test_each_describe_verb_refuses_a_contradicting_conformer():
     mirrored = _mirrored(embedded("C[C@@H](O)CC"))
     for describe in (rx.identity, rx.cxsmiles, rx.smiles):
