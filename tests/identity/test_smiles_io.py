@@ -617,3 +617,50 @@ def test_cxsmiles_preserves_the_coordination_seat_of_a_marked_equivalent_donor(d
             atom.SetProp("atomNote", slots[atom.GetProp("atomNote")])
         reversed_atoms = Chem.RenumberAtoms(marked, list(reversed(range(marked.GetNumAtoms()))))
         assert rx.cxsmiles(rotated) == rx.cxsmiles(reversed_atoms) == rx.cxsmiles(rx.parse_smiles(wire)) == wire
+
+
+@pytest.mark.parametrize(
+    ("metal_note", "first_slots", "expected"),
+    [("OCT-delta", (1, 2, 3), "lambda"), ("OCT", (2, 3, 1), "delta")],
+)
+def test_cxsmiles_reference_names_the_same_seating_after_a_ligand_edit(metal_note, first_slots, expected):
+    a, b, c = first_slots
+    source = rx.parse_smiles(
+        "CC[C@H](C)[NH2]->[Co+3](<-[NH3])(<-[NH3])(<-[F-])(<-[Cl-])<-[Br-] "
+        f"|atomProp:4.atomNote.s0:5.atomNote.{metal_note}:6.atomNote.s{a}:7.atomNote.s{b}:"
+        f"8.atomNote.s{c}:9.atomNote.s4:10.atomNote.s5|"
+    )
+    edited = Chem.Mol(source)
+    donor = edited.GetAtomWithIdx(6)
+    donor.SetNumExplicitHs(2)
+    donor.SetFormalCharge(-1)
+    edited.UpdatePropertyCache()
+    with pytest.raises(ValueError, match=r"metal note|noted octahedral seating"):
+        rx.cxsmiles(edited)
+    known = rx.identity(source)
+    source.AddConformer(Chem.Conformer(source.GetNumAtoms()))
+    result = rx.parse_smiles(rx.cxsmiles(edited, reference=source))
+    shown = rx.identity(result)
+    assert shown.stereo == known.stereo
+    assert shown.centres[0].hand == expected
+    assert shown.centres[0].geometry == known.centres[0].geometry
+    amide = next(atom for atom in result.GetAtoms() if atom.GetAtomicNum() == 7 and atom.GetFormalCharge() < 0)
+    assert amide.GetProp("atomNote") == donor.GetProp("atomNote")
+    assert source.GetNumConformers() == 1
+    assert edited.GetNumConformers() == 0
+    assert source.GetAtomWithIdx(5).GetProp("atomNote") == edited.GetAtomWithIdx(5).GetProp("atomNote") == metal_note
+    changed = Chem.RWMol(edited)
+    changed.RemoveBond(5, 8)
+    with pytest.raises(ValueError, match="same metal-donor bonds"):
+        rx.cxsmiles(changed, reference=source)
+    # Balanced transfer (same formula) through rx.isomers(..., reference=...) must also retell achiral->chiral hands.
+    source_no_conf = Chem.Mol(source)
+    source_no_conf.RemoveAllConformers()
+    balanced_ref = Chem.CombineMols(source_no_conf, rx.parse_smiles("[OH-]"))
+    balanced_edit = Chem.CombineMols(Chem.Mol(edited), rx.parse_smiles("O"))
+    for atom in balanced_edit.GetAtoms():
+        if atom.HasProp("atomNote"):
+            atom.ClearProp("atomNote")
+    followed = rx.isomers(balanced_edit, reference=balanced_ref)
+    assert followed
+    assert rx.identity(followed[0]).centres[0].hand == expected

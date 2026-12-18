@@ -165,7 +165,10 @@ product_confs = rx.embed(products[0], n=4)  # H2 in the vacancy, trans to the am
 ```
 
 `rx.coembed` follows the same way when one endpoint leaves a metal arrangement open: it takes the first species, and
-ligand stereo the reaction makes is left to the shared seed.
+ligand stereo the reaction makes is left to the shared seed. To write a ligand edit as CXSMILES without
+enumerating or embedding, `rx.cxsmiles(edited, reference=reactant)` keeps the coordination seats of the reactant
+drawing and names their hands on the edited graph. Give both Mols the same atom order, metal-donor bonds and haptic
+groups. The edited graph supplies the ligand stereo.
 
 ### Stereo
 

@@ -353,15 +353,16 @@ def retold_centres(source, target, centres):
 
     Both graphs share one atom order; centres from two graphs compare only once named on one. A conformer of `source`
     shows each face's side, so `target` reads it there, a face it alone makes planar-chiral included; without one, a
-    side `source` names is retold (`retold_winding`). A hand names a seating by its donors' classes, which an edit to
-    a donor's own bonds can reorder (a proton leaving a bound amine), so `target` names each handed seating again.
+    side `source` names is retold (`retold_winding`) and any other face token is kept only while `target` still admits
+    it. A hand names a seating by its donors' classes, which an edit to a donor's own bonds can reorder (a proton
+    leaving a bound amine), so `target` names each seating's hand anew.
     """
     pos = source.GetConformer().GetPositions() if source.GetNumConformers() else None
     faces = [
         (centre, site) for centre in centres for site in centre.vertices if site is not VACANT and len(site.atoms) > 1
     ]
     told = {}
-    if any(pos is not None or site.winding in ("+", "-") for _centre, site in faces):
+    if any(pos is not None or site.winding for _centre, site in faces):
         graphs = engine_graph(source), engine_graph(target)
         for centre, site in faces:
             donors = {atom for s in centre.vertices if s is not VACANT for atom in s.atoms}
@@ -370,7 +371,11 @@ def retold_centres(source, target, centres):
                 for graph, mol in zip(graphs, (source, target), strict=True)
             ]
             if pos is None:
-                told[centre.atom, site] = retold_winding(*graphs, centre.atom, site.atoms, site.winding, ranks)
+                if site.winding in ("+", "-"):
+                    told[centre.atom, site] = retold_winding(*graphs, centre.atom, site.atoms, site.winding, ranks)
+                elif site.winding:
+                    admitted = face_orientations(graphs[1], site.atoms, ranks[1])
+                    told[centre.atom, site] = site.winding if site.winding in admitted else ""
             else:
                 read = face_winding(graphs[1], pos, centre.atom, site.atoms, ranks[1])
                 told[centre.atom, site] = read if read in face_orientations(graphs[1], site.atoms, ranks[1]) else ""
@@ -383,7 +388,7 @@ def retold_centres(source, target, centres):
         )
         for centre in centres
     )
-    if not any(centre.hand for centre in wound):
+    if not wound:
         return wound
     facts, sites = LigandFacts(target), materialized_states(target, wound)
     return tuple(
@@ -392,8 +397,6 @@ def retold_centres(source, target, centres):
                 centre.geometry, sites[centre.atom].vertices
             )
         )
-        if centre.hand
-        else centre
         for centre in wound
     )
 

@@ -28,7 +28,8 @@ co-embed's least motion (`engine/coembed.follow`), holding each metal whose bond
 `stereo.kept_stereo` fills eligible point and double-bond stereo; `identity/species.retold_centres` maps metal
 arrangements on the shared atom order. Each species or contact mode is built on its own, and a collection keeps
 the failures in `.errors`. The CX writer keeps mapped atoms in their specified relation to the coordination slots under
-proper rotations. Chemical identity ignores atom maps.
+proper rotations. Chemical identity ignores atom maps. `rx.cxsmiles(mol, reference=...)` keeps the supplied drawing's seat slots across a ligand
+edit on the same atom order and names them from the edited graph.
 
 The surrogate graph and the other derived views (stripped ligands, stereo caps) feed the numerical models and never
 become a second identity. Construction holds what the species specifies; reading a result describes its coordinates

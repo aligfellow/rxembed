@@ -17,9 +17,10 @@ import numpy as np
 from rdkit import Chem
 
 from rxembed.geometry.constraints import Resolved, is_index, resolve_atom, resolve_core, substruct_matches
-from rxembed.graph import bound_metals, metal_indices
+from rxembed.graph import bound_metals, haptic_sites, metal_indices
 from rxembed.identity.arrangements import enumerate_isomers
 from rxembed.identity.smiles_io import (
+    NATIVE_TAGS,
     arrangement_notes,
     canonical_notes,
     distinct,
@@ -50,6 +51,7 @@ from rxembed.identity.species import (
     misplaced_pins,
     observe_stereo,
     observed_centre,
+    retold_centres,
     seated_as_pinned,
     selected_centres,
     shape_readings,
@@ -68,6 +70,7 @@ from rxembed.metal.centres import (
     canonical_metal_graph,
     chemical_graph,
     collapse_haptic,
+    donor_bonds,
     engine_graph,
     materialized_states,
     symmetric_metals,
@@ -420,7 +423,7 @@ def smiles(mol):
     return write_smiles(reading.stereo_mol, reading.ligand_stereo)
 
 
-def cxsmiles(mol):
+def cxsmiles(mol, *, reference=None):
     """Return the canonical dative CX SMILES of `mol` with its metal notes, atom maps kept; `identity` names a species.
 
     Metal notes hold polyhedron and hand; donor notes hold canonical slots and haptic winding. Mapped donors keep their
@@ -432,13 +435,48 @@ def cxsmiles(mol):
     pair first, so the notes are the least over both orders. Raises rather than lose identity: a missing polyhedron
     template, contradictory stereo, or three or more equivalent metals with different arrangements. How bridges join
     three or more centres is not written.
+
+    Use a `reference` drawing to keep its metal seats across a ligand edit on the same atom order, with the same
+    donors and haptic groups. The edited graph names the hand anew and keeps its ligand stereo. The reference's
+    conformers do not choose its seats; the edited Mol's conformer is still read and checked as usual.
     """
     mol = without_stale_point_tags(require_mol(mol, "rx.cxsmiles"))
+    if reference is not None:
+        mol = _kept_seating(mol, reference)
     if not mol.GetNumConformers() and (written := write_organic(mol, cx=True)) is not None:
         return written
     reading = described(mol)
     symmetric = reading.metal_classes if reading.species.centres else ()
     return write_cxsmiles(reading.stereo_mol, reading.species, symmetric)
+
+
+def _kept_seating(mol, reference):
+    """Read an edited drawing against the slots its valid reference specifies."""
+    given = Chem.Mol(require_mol(reference, "rx.cxsmiles"))
+    given.RemoveAllConformers()
+    source = described(without_stale_point_tags(given)).species
+    target = chemical_graph(canonical_metal_graph(Chem.Mol(mol)))
+    labels = [
+        tuple((a.GetAtomicNum(), a.GetIsotope(), a.GetAtomMapNum()) for a in side.GetAtoms())
+        for side in (source.mol, target)
+    ]
+    if labels[0] != labels[1]:
+        raise ValueError("reference= requires atoms in the same order; align the edited drawing to the reference")
+    donors = donor_bonds(source.mol)
+    if set(donors) != set(donor_bonds(target)):
+        raise ValueError("reference= requires the same metal-donor bonds; omit it for a coordination change")
+    for centre in source.centres:
+        bound = {atom for atom, metal in donors if metal == centre.atom}
+        if haptic_sites(source.mol, bound) != haptic_sites(target, bound):
+            raise ValueError("reference= requires the same haptic groups; omit it for a coordination change")
+    for atom in target.GetAtoms():
+        if atom.HasProp("atomNote"):
+            atom.ClearProp("atomNote")
+        if atom.GetChiralTag() in NATIVE_TAGS:
+            atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+            atom.ClearProp("_chiralPermutation")
+    centres = retold_centres(source.mol, target, source.centres)
+    return write_notes(target, replace(source, mol=target, centres=centres)) if centres else target
 
 
 class CoordinationShape(TypedDict):
