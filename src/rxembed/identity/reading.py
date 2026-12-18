@@ -83,6 +83,7 @@ from rxembed.stereo import (
     StereoGraph,
     clear_ez,
     defined_stereo_label,
+    kept_stereo,
     ligand_misses,
     renumber_atoms,
     stereo_from_3d,
@@ -191,9 +192,8 @@ def _candidates(mol, request, *, selected=()):
 def read_species(mol, stereo=DEFAULT_STEREO, *, pins=None):
     """Return the one species `mol` is, read once where a verb takes it, in its conformer's frame.
 
-    An organic fills the stereo its tags leave open from its conformer. A metal Mol with notes on every metal is what
-    they specify, with unassigned ligand stereo read from the conformer; without a full set of notes it is what the
-    conformer shows. The notes are rewritten in the conformer's frame unless `pins` fit the noted seating better.
+    A conformer fills ligand stereo and metal fragments the graph leaves open. Specified centres keep their
+    seating, rewritten in the conformer's frame unless `pins` fit the noted seating better.
     Without a conformer the Mol must be exactly one species under `stereo`, else it raises naming `rx.isomers`. Every
     later conformer must read as the first. Without a conformer, `pins` reseat a centre (`seated_as_pinned`).
     """
@@ -201,6 +201,13 @@ def read_species(mol, stereo=DEFAULT_STEREO, *, pins=None):
     if not mol.GetNumConformers():
         species = _enumerated(mol, stereo)
         return species if pins is None else seated_as_pinned(species, pins.graft)
+    bound = bound_metals(mol)
+    noted = [specified_arrangement(mol, metal) is not None for metal in bound]
+    if any(noted) and not all(noted):
+        drawn = specified_species(mol)
+        stereo_shown = observe_stereo(mol, mol.GetConformer())
+        filled = kept_stereo(stereo_shown.mol, Chem.Mol(mol))
+        mol = write_notes(filled, _fill_open_centres(drawn, stereo_shown))
     if not metals:
         mol = fill_unspecified_from_3d(mol)  # its tags now agree with the conformer, so its frame stands
         species = _specified(mol, metals)
@@ -416,7 +423,8 @@ def smiles(mol):
 def cxsmiles(mol):
     """Return the canonical dative CX SMILES of `mol` with its metal notes, atom maps kept; `identity` names a species.
 
-    Metal notes hold polyhedron and hand; donor notes hold canonical slots and haptic winding. E/Z uses bond directions,
+    Metal notes hold polyhedron and hand; donor notes hold canonical slots and haptic winding. Mapped donors keep their
+    correspondence to the specified seating under a canonical rotation. E/Z uses bond directions,
     CX ``c:``/``t:`` fields where RDKit supports them, and paired ``_rxEZ`` atom properties otherwise. A bridging donor
     holds one slot per metal; an organic Mol writes no notes.
 
@@ -496,7 +504,7 @@ class Identity:
 def named(mol):
     """Name what `mol`'s first conformer shows, else what it specifies, refusing a contradiction."""
     reading = described(without_stale_point_tags(without_atom_maps(mol)))
-    if not reading.species.centres and bound_metals(reading.given):
+    if len(reading.species.centres) < len(bound_metals(reading.given)):
         species = read_species(reading.given)
         graph = graph_with_stereo(species)
         # Reordering donor bonds changes the neighbour order used by stereo labels.
@@ -509,11 +517,11 @@ def named(mol):
 def named_species(species):
     """Name a `Species` without reading coordinates, seated as its written notes seat it.
 
-    A record with bound metals but no centres is named as the one species `read_species` gives it.
+    A record with unseated bound metals is named as the one species `read_species` gives it.
     """
     graph = without_atom_maps(graph_with_stereo(species))
     graph.RemoveAllConformers()
-    if not species.centres and bound_metals(graph):
+    if len(species.centres) < len(bound_metals(graph)):
         return named(graph)
     return write_name(graph, species, symmetric_metals(graph))
 
@@ -588,12 +596,11 @@ class Specification:
     def from_mol(cls, mol):
         """Return what canonical metal graph `mol` specifies through its notes and tags.
 
-        Notes on every bound metal arrange each centre; notes on some or none specify no arrangement, so only its
-        ligand stereo is compared.
+        Seat the independently arranged fragments and keep the ligand stereo for comparison.
         """
         stereo = defined_stereo_label(mol, metal_indices(mol))
         bound = bound_metals(mol)
-        if bound and all(specified_arrangement(mol, m) is not None for m in bound):
+        if any(specified_arrangement(mol, m) is not None for m in bound):
             return cls(species=replace(specified_species(mol), stereo=stereo), given=mol)
         return cls(species=Species(mol=mol, stereo=stereo), given=mol)
 
@@ -750,11 +757,9 @@ class Reading:
         if stereo is None or observed is None:
             return replace(specified_species(self.given), stereo=self.ligand_stereo)
         if (specified := self.specification.species).centres:
-            return (
-                replace(observed, stereo=stereo.stereo)
-                if stereo.stereo == specified.stereo
-                else replace(_on(LigandFacts(chemical_graph(stereo.mol)), observed), stereo=stereo.stereo)
-            )
+            if stereo.stereo != specified.stereo:
+                observed = _on(LigandFacts(chemical_graph(stereo.mol)), observed)
+            return _fill_open_centres(replace(observed, stereo=stereo.stereo), stereo)
         if self.moved:
             stereo = observe_stereo(self.given, self.given.GetConformer())
         return observed_species(stereo, bound_metals(stereo.mol))
@@ -923,6 +928,16 @@ def vacancy_seatings(species, coordinate, center):
         )
         for atoms in _choices(coordinate, len(vacancies))
     ]
+
+
+def _fill_open_centres(species, stereo):
+    """Add what the conformer shows only at bound metals the species does not already seat."""
+    held = {centre.atom for centre in species.centres}
+    opened = [metal for metal in bound_metals(stereo.mol) if metal not in held]
+    if not opened:
+        return species
+    shown = observed_species(stereo, opened)
+    return in_canonical_order(replace(species, centres=(*species.centres, *shown.centres)), stereo.mol)
 
 
 def observed_species(stereo, centres=None):

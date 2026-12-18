@@ -68,6 +68,82 @@ def test_isomers_refuses_a_choice_its_source_cannot_take():
             rx.isomers("CCO", **kwargs)
 
 
+def test_disconnected_metal_arrangements_survive_identity_and_embedding():
+    """Keep the known cis seat while the open Cu fragment and water are independently constructed."""
+    cis = rx.isomers(DIAMMINE_PD, geometry="SPL").select(label="cis")
+    open_copper_and_water = rx.parse_smiles("N->[Cu+].O")
+    mixed = Chem.CombineMols(cis, open_copper_and_water)
+    reversed_atoms = Chem.RenumberAtoms(mixed, list(reversed(range(mixed.GetNumAtoms()))))
+
+    assert rx.identity(mixed).name == rx.identity(reversed_atoms).name
+    only_written = rx.cxsmiles(mixed)
+    assert sorted(
+        atom.GetSymbol() for atom in rx.parse_smiles(only_written).GetAtoms() if atom.HasProp("atomNote")
+    ) == [
+        "Cl",
+        "Cl",
+        "N",
+        "N",
+        "Pd",
+    ]
+    enumerated = rx.isomers(mixed).select()
+    made = rx.embed(mixed, n=1, seed=3, threads=1).mol
+    assert rx.identity(enumerated).name == rx.identity(made).name
+    assert "cis" in rx.identity(made).labels
+    assert Chem.GetFormalCharge(mixed) == Chem.GetFormalCharge(enumerated) == Chem.GetFormalCharge(made) == 1
+    assert len(Chem.GetMolFrags(made)) == 3
+
+
+def test_hydrogen_bond_contacts_do_not_join_specified_and_open_complexes():
+    """Two contacts to water leave the disconnected coordination graphs independent."""
+    cis = rx.isomers(DIAMMINE_PD, geometry="SPL").select(label="cis")
+    mixed = Chem.CombineMols(cis, Chem.AddHs(rx.parse_smiles("N->[Cu+].O")))
+    water = next(atom.GetIdx() for atom in mixed.GetAtoms() if atom.GetAtomicNum() == 8)
+    donor_hydrogens = [
+        next(
+            neighbour.GetIdx() for neighbour in centre.GetNeighbors()[0].GetNeighbors() if neighbour.GetAtomicNum() == 1
+        )
+        for centre in mixed.GetAtoms()
+        if centre.GetAtomicNum() in {29, 46}
+    ]
+    linked = Chem.RWMol(mixed)
+    for hydrogen in donor_hydrogens:
+        linked.AddBond(hydrogen, water, Chem.BondType.ZERO)
+    linked.UpdatePropertyCache(strict=False)
+    assert len(Chem.GetMolFrags(linked)) == 1
+    assert "cis" in rx.identity(linked).labels
+    assert "cis" in rx.identity(rx.isomers(linked).select()).labels
+
+
+def test_a_mapped_open_copy_keeps_its_own_unspecified_arrangement():
+    """A graph symmetry between the two platinum fragments leaves their distinct atom labels intact."""
+    known = rx.isomers(DIAMMINE_PT, geometry="SPL").select(label="cis")
+    opened = rx.parse_smiles(DIAMMINE_PT)
+    combined = Chem.CombineMols(Chem.CombineMols(known, opened), rx.parse_smiles("[Na+]"))
+    for atom in combined.GetAtoms():
+        atom.SetAtomMapNum(atom.GetIdx() + 1)
+    centres = [atom for atom in combined.GetAtoms() if atom.GetAtomicNum() == 78]
+    known_map, open_map = [atom.GetAtomMapNum() for atom in centres]
+    reversed_atoms = Chem.RenumberAtoms(combined, list(reversed(range(combined.GetNumAtoms()))))
+    for variant in (combined, reversed_atoms):
+        read = rx.parse_smiles(rx.cxsmiles(variant))
+        maps = {atom.GetAtomMapNum(): atom for atom in read.GetAtoms()}
+        assert maps[known_map].GetProp("atomNote") == "SPL"
+        assert not maps[open_map].HasProp("atomNote")
+        assert _bonds_by_map(read) == _bonds_by_map(combined)
+
+
+def test_connected_partial_metal_seating_still_needs_a_complete_drawing():
+    """Two centres in the same graph cannot mix a known seat with an open one."""
+    connected = rx.parse_smiles("N(CCN->[Pd])CCN->[Cu+]")
+    palladium = next(atom for atom in connected.GetAtoms() if atom.GetAtomicNum() == 46)
+    palladium.SetProp("atomNote", "MCO")
+    palladium.GetNeighbors()[0].SetProp("atomNote", "s0")
+    for use in (rx.identity, rx.isomers, rx.embed):
+        with pytest.raises(ValueError, match="give every bound metal in that fragment a geometry note"):
+            use(connected)
+
+
 def test_embed_refuses_a_request_it_cannot_run():
     for source, kwargs, error, refusal in (
         ([], {}, ValueError, "empty sequence"),

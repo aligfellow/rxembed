@@ -22,6 +22,7 @@ from rxembed.graph import (
     bound_metals,
     haptic_sites,
     hydrogen_legs,
+    ligand_graph,
     metal_indices,
     remove_routine_hydrogens,
 )
@@ -470,6 +471,7 @@ def _atom_key(atom):
     return (
         atom.GetAtomicNum(),
         atom.GetIsotope(),
+        atom.GetAtomMapNum(),
         atom.GetFormalCharge(),
         atom.GetNumRadicalElectrons(),
         atom.GetTotalNumHs(includeNeighbors=True),
@@ -933,16 +935,22 @@ def specified_arrangement(mol, metal):
 
 
 def specified_centres(arrangements, facts):
-    """Build each centre from its `SpecifiedArrangement`, checking its hand and windings.
-
-    Every metal in `arrangements` needs one: notes on some metals but not all raise.
-    """
-    if missing := [metal for metal, value in arrangements.items() if value is None]:
-        noted = [metal for metal in arrangements if metal not in missing]
-        raise ValueError(
-            f"the notes arrange metal(s) {noted} but not metal(s) {missing}; give every metal a geometry note, or none"
-        )
-    return tuple(_specified_centre(facts, metal, arrangement) for metal, arrangement in arrangements.items())
+    """Check seating is complete within each connected fragment and return its specified centres."""
+    missing = {metal for metal, arrangement in arrangements.items() if arrangement is None}
+    noted = arrangements.keys() - missing
+    if missing and noted:
+        for fragment in Chem.GetMolFrags(ligand_graph(facts.graph, ())):
+            given, open_metals = noted.intersection(fragment), missing.intersection(fragment)
+            if given and open_metals:
+                raise ValueError(
+                    f"the notes arrange metal(s) {sorted(given)} but not metal(s) {sorted(open_metals)}; "
+                    "give every bound metal in that fragment a geometry note, or none"
+                )
+    return tuple(
+        _specified_centre(facts, metal, arrangement)
+        for metal, arrangement in arrangements.items()
+        if arrangement is not None
+    )
 
 
 def _specified_centre(facts, metal, arrangement):
@@ -986,14 +994,14 @@ def _with_specified_windings(facts, centre, windings):
 def specified_species(mol):
     """Return the species the notes of `mol` specify, ignoring coordinates.
 
-    Notes must arrange every bound metal or none; a free ion is no centre.
+    Notes must arrange all bound metals within each fragment or leave that fragment open.
     """
     bare = Chem.Mol(mol)
     bare.RemoveAllConformers()
     graph = chemical_graph(bare)
     facts = LigandFacts(graph)
     arrangements = {metal: specified_arrangement(bare, metal) for metal in bound_metals(bare)}
-    return Species(mol=graph, centres=specified_centres(arrangements if any(arrangements.values()) else {}, facts))
+    return Species(mol=graph, centres=specified_centres(arrangements, facts))
 
 
 def bind_slot_notes(mol, written=None):
@@ -1274,7 +1282,8 @@ def refuse_unordered_metals(species, symmetric, facts):
     """
     by_atom = {centre.atom: centre for centre in species.centres}
     for group in symmetric:
-        if len(group) > 2 and len({centre_state(facts, by_atom[m]) for m in group if m in by_atom}) > 1:  # noqa: PLR2004
+        states = {centre_state(facts, by_atom[m]) if m in by_atom else None for m in group}
+        if len(group) > 2 and len(states) > 1:  # noqa: PLR2004
             raise ValueError(
                 "three or more symmetry-equivalent metal centres carry different arrangements; take each complex alone"
             )

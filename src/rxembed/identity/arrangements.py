@@ -508,21 +508,29 @@ def _reject_unenumerable(mol, request, selected):
     metal on one or two sites has a single arrangement, so naming each centre alone loses nothing. One `center` among
     three or more equivalent metals refuses, since its other arrangements have no canonical name; any other single
     `center` needs a conformer for the remaining metals. A held metal is seated already and counts in none of these.
-    Notes on any metal, or ``observed=True``, skip these checks.
+    Specified centres stay out of these checks unless their arrangements are being observed.
     """
+    metals = metal_indices(mol)
     held = {centre.atom for centre in request.held}
-    metals, center = [m for m in metal_indices(mol) if m not in held], request.center
+    if not request.observed:
+        held.update(centre.atom for centre in selected)
+        held.update(metal for metal in metals if specified_arrangement(mol, metal) is not None)
+    metals, center = [metal for metal in metals if metal not in held], request.center
+    if center != "all" and center in held and request.geometry is not None and not request.observed:
+        fixed = next((c.geometry for c in (*request.held, *selected) if c.atom == center), None)
+        if fixed is None and (note := specified_arrangement(mol, center)) is not None:
+            fixed = note.geometry
+        if fixed is not None and request.geometry != (fixed,):
+            raise ValueError(
+                f"this input already specifies a {fixed} arrangement, so geometry={list(request.geometry)} "
+                "has nothing to do; drop it"
+            )
     if center == "all" and request.geometry is not None and len(metals) > 1:
         raise ValueError("geometry= names one polyhedron, but every metal is enumerated here, each in its own; omit it")
-    if (
-        len(metals) <= 1
-        or request.observed
-        or selected
-        or any(specified_arrangement(mol, m) is not None for m in metals)
-    ):
+    if len(metals) <= 1 or request.observed:
         return
     if center != "all":
-        if any(center in group for group in symmetric_metals(mol) if len(group) > 2):  # noqa: PLR2004  a pair is named
+        if any(center in group and len(group) > 2 for group in symmetric_metals(mol)):  # noqa: PLR2004  a pair is named
             raise ValueError(
                 f"center={center} is one of three or more symmetry-equivalent metals with no canonical names; "
                 "enumerate one alone"
@@ -533,7 +541,7 @@ def _reject_unenumerable(mol, request, selected):
                 "one with rx.read_xyz"
             )
         return
-    for fragment in Chem.GetMolFrags(mol):
+    for fragment in Chem.GetMolFrags(ligand_graph(mol, ())):
         joined = sorted(set(fragment) & set(metals))
         counts = [len(haptic_sites(mol, [n.GetIdx() for n in mol.GetAtomWithIdx(m).GetNeighbors()])) for m in joined]
         if len(joined) > 2 and sum(count > 2 for count in counts) > 1:  # noqa: PLR2004  a pair is seated jointly
@@ -568,13 +576,14 @@ def enumerate_isomers(mol, request, *, selected=()):
 def _arrangements(mol, request, selected):
     """Return every `Species` of one ligand variant: the product over its metals of each centre's choices.
 
-    A variant with notes takes the centre each note gives; otherwise each metal's choices come from `_open_choices`, and
-    a product over every metal is screened and deduplicated (`_combined`).
+    Each independently noted fragment keeps its centres. Open centres' choices come from `_open_choices`, and a
+    product over every metal is screened and deduplicated (`_combined`).
     """
     metals = metal_indices(mol)
     facts = LigandFacts(chemical_graph(mol))
+    notes = {m: specified_arrangement(mol, m) for m in metals}
     if selected:  # the selected centres, checked as parsed notes are
-        notes = {
+        notes |= {
             centre.atom: SpecifiedArrangement(
                 geometry=centre.geometry,
                 slots={slot: site.atoms[0] for slot, site in enumerate(centre.vertices) if site is not VACANT},
@@ -587,26 +596,31 @@ def _arrangements(mol, request, selected):
             )
             for centre in selected
         }
-    else:
-        notes = {m: specified_arrangement(mol, m) for m in metals}
-    from_notes = not request.observed and any(notes.values())
+    seated = specified_centres(notes, facts)
+    fully_noted = len(seated) == len(metals) and not request.observed
     order = metals if request.center == "all" else [request.center, *(m for m in metals if m != request.center)]
-    if from_notes:
-        choices = _specified_choices(mol, facts, order, request.geometry, notes)
+    if fully_noted:
+        choices = _specified_choices(mol, order, request.geometry, seated)
         if request.stereo.mirror:  # each centre read from the input is seated as its mirror image
             choices = [[_mirrored(centre) for centre in centres] for centres in choices]
     else:
+        if seated and not request.observed:
+            held = {centre.atom: centre for centre in (*request.held, *seated)}
+            request = replace(request, held=tuple(held.values()))
         choices = _open_choices(mol, facts, order, notes, request)
-    modes = _haptic_modes(mol, request, notes)
-    choices = [_haptic_choices(facts, centres, modes) for centres in choices]
-    if not from_notes and request.center == "all":
+    modes = {noted: _haptic_modes(mol, request, noted) for noted in (False, True)}
+    choices = [
+        _haptic_choices(facts, centres, modes[bool(notes.get(centres[0].atom))]) if centres else []
+        for centres in choices
+    ]
+    if not fully_noted and request.center == "all":
         return _combined(facts, mol, choices, request)
     built = [Species(mol=facts.graph, centres=centres) for centres in itertools.product(*choices)]
-    return [in_canonical_order(species, mol) for species in built] if from_notes and request.center == "all" else built
+    return [in_canonical_order(species, mol) for species in built] if fully_noted and request.center == "all" else built
 
 
-def _haptic_modes(mol, request, notes):
-    """Return the `HapticModes` the faces of variant `mol` take under `request`.
+def _haptic_modes(mol, request, noted):
+    """Return the `HapticModes` each face of a noted or open centre takes under `request`.
 
     An observed diene class is kept where the request would re-enumerate it, and so is a noted one with a conformer.
     Without a conformer and without notes, a preserved face is enumerated.
@@ -614,16 +628,15 @@ def _haptic_modes(mol, request, notes):
     stereo, has_conformer = request.stereo, bool(mol.GetNumConformers())
     table = stereo.modes(mol)
     modes = HapticModes(side=table["planar"], diene=table["diene"])
-    all_noted = all(note is not None for note in notes.values())
-    if modes.diene == "racemic" and (request.observed or (all_noted and has_conformer and stereo.locked is None)):
+    if modes.diene == "racemic" and (request.observed or (noted and has_conformer and stereo.locked is None)):
         modes = modes._replace(diene="preserve")
-    if not has_conformer and (request.observed or not any(notes.values())):
+    if not has_conformer and (request.observed or not noted):
         modes = modes._replace(**{kind: "racemic" for kind, mode in modes._asdict().items() if mode == "preserve"})
     return modes
 
 
 def _open_choices(mol, facts, order, notes, request):
-    """Return the centres each metal in `order` can take when `mol` has no notes.
+    """Return the centres each metal in `order` can take with any held centres fixed.
 
     The requested metal takes every arrangement found, the others the one their conformer shows; ``center='all'``
     enumerates every metal in canonical order. A metal the request holds takes its held centre. Under `mirror`, centres
@@ -728,7 +741,7 @@ def _mirrored(centre):
     return centre._replace(vertices=tuple(vertices), hand=MIRROR[centre.hand])
 
 
-def _specified_choices(mol, facts, order, geometry, notes):
+def _specified_choices(mol, order, geometry, centres):
     """Return the one centre the notes give each metal in `order`; `geometry=` may only repeat the first's.
 
     Undefined ligand stereo is warned about, since seeds would mix both hands.
@@ -738,7 +751,7 @@ def _specified_choices(mol, facts, order, geometry, notes):
             "Species: ligand stereo element(s) %s undefined; seeds mix both hands (use rx.isomers)",
             [e.atoms[0] if e.kind == "point" else "=".join(map(str, e.atoms)) for e in undefined],
         )
-    read = {centre.atom: centre for centre in specified_centres(notes, facts)}
+    read = {centre.atom: centre for centre in centres}
     name = read[order[0]].geometry
     if geometry not in (None, (name,)):
         raise ValueError(

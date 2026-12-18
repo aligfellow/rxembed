@@ -31,6 +31,8 @@ from tests.metal_fixtures import (
 ATROP = "CC1=CC=CC(I)=C1N1C(C)=CC=C1Br |wU:7.7|"  # an N-aryl pyrrole whose marker specifies the M axis
 BROMO_PD = "[NH3]->[Pd+2](<-[Cl-])(<-[Cl-])<-[Br-]"
 NOTED_BROMO_PD = BROMO_PD + " |atomProp:0.atomNote.s0:1.atomNote.SPL:2.atomNote.s1:3.atomNote.s2:4.atomNote.s3|"
+
+
 NOTED_ZINC = (  # each donor different, so the seating has a hand
     "[NH3]->[Zn+2](<-[Cl-])(<-[Br-])<-[I-] |atomProp:0.atomNote.s0:1.atomNote.TET-delta:2.atomNote.s1:3.atomNote.s2:"
     "4.atomNote.s3|"
@@ -456,7 +458,6 @@ def test_contradictory_notes_are_refused():
         (NOTED_PROPENE_PT.replace("4.atomNote.s1", "4.atomNote.s1+"), "slot s1\\+ gives a face winding, but that slot"),
         (NOTED_PROPENE_PT.replace("s0+", "s0P"), "gives a winding this face lacks; it has only"),
         (NOTED_ZEISE_LIKE.replace("s3:5.atomNote.s3", "s3+:5.atomNote.s3+"), "none, being a mirror-symmetric face"),
-        (NOTED_PD_PT.partition(":5.atomNote")[0] + "|", r"arrange metal\(s\) \[1\] but not metal\(s\) \[6\]"),
     ):
         with pytest.raises(ValueError, match=message):
             rx.isomers(text)

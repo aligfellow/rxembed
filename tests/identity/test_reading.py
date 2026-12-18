@@ -60,6 +60,20 @@ def _embedded(source, hand=None, geometry=None):
     return _one(rx.embed(found.select(hand=hand) if hand else found[0], n=1, seed=1))
 
 
+def test_geometry_cannot_replace_the_held_seat_of_a_mixed_aggregate():
+    """The open copper shows its seat without forgiving contradicting palladium positions."""
+    cis = rx.isomers(PD_AMMINE, geometry="SPL").select(label="cis")
+    trans = rx.isomers(PD_AMMINE, geometry="SPL").select(label="trans")
+    others = rx.parse_smiles("N->[Cu+].O")
+    seated_trans = rx.embed(Chem.CombineMols(trans, others), n=1, seed=2, threads=1).mol
+    matching = _with_conformer(Chem.CombineMols(trans, others), seated_trans)
+    conflicting = _with_conformer(Chem.CombineMols(cis, others), seated_trans)
+
+    assert rx.identity(matching).name == rx.identity(seated_trans).name
+    with pytest.raises(ValueError, match="specified stereo disagree"):
+        rx.identity(conflicting)
+
+
 def _mirrored(mol, *, tags=False):
     """Return `mol` with its conformer reflected through x = 0, and its point tags too when `tags`."""
     out = Chem.Mol(mol)
@@ -856,3 +870,20 @@ def test_stereo_matching_preserves_attached_hydrogen_locations():
     mol = Chem.RemoveHs(embedded("C[C@H](F)c1c(C)[nH]nc1.C[C@@H](F)c1c(C)n[nH]c1", seed=42))
     with pytest.raises(ValueError, match="specified stereo disagree"):
         rx.cxsmiles(_mirrored(mol))
+
+
+def test_identity_seats_open_metals_and_refuses_ambiguous_mixed_fragments():
+    cis_pd = rx.isomers("N->[Pd+2](<-[Cl-])(<-[Cl-])<-N", geometry="SPL").select(label="cis")
+    ambiguous = Chem.CombineMols(cis_pd, rx.parse_smiles("N->[Pt+2](<-[Cl-])(<-[Cl-])<-N"))
+    with pytest.raises(ValueError, match=r"rx\.isomers"):
+        rx.identity(ambiguous)
+
+    unique = Chem.CombineMols(cis_pd, rx.parse_smiles("N->[Cu+].O"))
+    assert rx.identity(unique).name == rx.identity(rx.isomers(unique).select()).name
+    assert len(rx.identity(unique).centres) == 2
+
+    # Three equivalent disconnected complexes where 1 is noted and 2 are open must be refused.
+    open_pd = rx.parse_smiles("N->[Pd+2](<-[Cl-])(<-[Cl-])<-N")
+    three = Chem.AddHs(Chem.CombineMols(Chem.CombineMols(cis_pd, open_pd), open_pd))
+    with pytest.raises(ValueError, match="three or more symmetry-equivalent metal centres"):
+        rx.cxsmiles(three)

@@ -11,7 +11,8 @@ them. The species stays authoritative while coordinates are searched and relaxed
    `metal/centres`); an `.xyz` is perceived first (`perception/readers`).
 2. Read the species: ligand stereo and each metal's polyhedron, donor seating and hand (`identity/reading`,
    `identity/species`, `stereo`). A Mol that is several species raises, naming `rx.isomers`, which enumerates them
-   (`identity/arrangements`).
+   (`identity/arrangements`). Every bound metal in one connected component is arranged together or left open.
+   Disconnected components may specify their arrangements independently.
 3. Compile one `Constraints` from the species and any `fix=`, `constrain=` or `contacts=` (`engine/seeding.prepare`,
    `metal/sphere`, `metal/distances`, `perception/contacts`, `geometry/constraints`).
 4. Write it into RDKit's bounds matrix on the surrogate graph, where each metal is a bondless carbon

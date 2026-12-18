@@ -192,6 +192,52 @@ def test_fix_keeps_only_the_arrangements_its_pins_agree_with():
         assert len(rx.isomers(smiles, **choices)) == count, name
 
 
+def test_an_independent_noted_spectator_does_not_hide_open_metal_errors():
+    """Apply the same open-component checks with or without a noted spectator."""
+    noted = rx.parse_smiles("N->[Pd] |atomProp:0.atomNote.s0:1.atomNote.MCO|")
+    open_pair = "N->[Pt+2](<-[Cl-])(<-[Cl-])<-N.N->[Ni+2](<-[Cl-])(<-[Cl-])<-N"
+    for drawing, options, refusal in (
+        (MO6CL14, {}, "joined by bridges, which no name records for three or more"),
+        (open_pair, {"center": "Pt"}, "needs a geometry for the others"),
+        (open_pair, {"geometry": "SPL"}, "geometry= names one polyhedron"),
+    ):
+        opened = rx.parse_smiles(drawing)
+        for source in (opened, Chem.CombineMols(opened, noted)):
+            with pytest.raises(ValueError, match=refusal):
+                rx.isomers(source, **options)
+
+
+def test_geometry_and_haptic_modes_apply_to_each_remaining_centre():
+    """Keep the independent noted diene when choosing or mirroring the open centre's arrangement."""
+    diene = rx.parse_smiles(NOTED_S_CIS_BUTADIENE_FE)
+    opened = rx.parse_smiles("N->[Cu+]")
+    mixed = Chem.CombineMols(diene, opened)
+    one = rx.isomers(mixed, geometry="MCO").select()
+    made = {rx.identity(part).name for part in Chem.GetMolFrags(one, asMols=True)}
+    expected = {rx.identity(diene).name, rx.identity(rx.isomers(opened, geometry="MCO").select()).name}
+    assert made == expected
+
+    single = {rx.identity(variant).name for variant in rx.isomers(diene, stereo="invert")}
+    bridge = rx.isomers(mixed, stereo="invert")
+    combined = {
+        rx.identity(part).name
+        for variant in bridge
+        for part in Chem.GetMolFrags(variant, asMols=True)
+        if any(atom.GetAtomicNum() == 26 for atom in part.GetAtoms())
+    }
+    assert combined == single
+
+
+def test_a_free_metal_does_not_require_an_arrangement_in_the_written_graph():
+    """Write the noted complex beside a free ion without seating the ion or losing the complex's notes."""
+    noted = rx.parse_smiles("N->[Pd] |atomProp:0.atomNote.s0:1.atomNote.MCO|")
+    together = Chem.CombineMols(rx.parse_smiles("[Ag+]"), noted)
+    parts = Chem.GetMolFrags(rx.parse_smiles(rx.identity(together).name), asMols=True)
+    assert {rx.identity(part).name for part in parts} == {"[Ag+]", rx.identity(noted).name}
+    with pytest.raises(ValueError, match="has no donor bonds"):
+        rx.isomers(together)
+
+
 def test_enumerate_isomers_refuses_an_unanswerable_request():
     cluster = rx.parse_smiles(MO6CL14)
     rdDepictor.Compute2DCoords(cluster)  # six equivalent metals refuse, whatever the conformer
