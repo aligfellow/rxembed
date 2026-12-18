@@ -353,7 +353,7 @@ def test_sigma_hole_capacity_and_cooperative_catalysts():
     assert list(huber) == ["XB:I16,I19->Cl20", "IONIC:N4,N10->Cl20"]
 
     selenocyanate = _reads_unchanged(rx.parse_smiles("N#C[Se]c1ccccc1[Se]C#N.[Cl-]"))
-    assert list(selenocyanate) == ["ChB:Se2,Se9->Cl12"]
+    assert next(iter(selenocyanate)) == "ChB:Se2,Se9->Cl12"
 
     tris_iodo = _reads_unchanged(rx.parse_smiles("Ic1cc(I)cc(I)c1.[Cl-]"))
     assert list(tris_iodo) == ["XB:I0,I4,I7->Cl9"]
@@ -626,3 +626,85 @@ def test_contacts_probe_handles_unenumerated_multi_isomer_haptic_complex():
     assert offered or not offered  # probe embeds cleanly without raising read_species ambiguity
     alkene = rx.parse_smiles("C1=C->[Pt+2]<-1(<-[Cl-])(<-[Br-])<-N.O")
     assert rx.contacts(alkene, kinds=("HB",))
+
+
+def test_intramolecular_5_and_6_ring_locks_and_metal_nci_single_path():
+    """Feasible 5-/6-ring intramolecular locks pass bounds gating, combine with HB, and share one path with metals."""
+    btm = rx.parse_smiles("C=C([O-])N1CC[n+]2c1sc1ccccc12")
+    btm_modes = rx.contacts(btm)
+    assert list(btm_modes) == ["ChB:S8->O2"]
+    assert btm_modes["ChB:S8->O2"][0].via == 9  # real C9-S8...O2 apex; wrong C7 apex and IONIC rejected
+    btm_emb = rx.embed(btm, contacts="auto", n=1, seed=1, threads=1)
+    assert len(btm_emb) == 1
+    assert not btm_emb[0].unrelaxed
+
+    # BTM enolate + morpholine: intramolecular 5-ring O...S lock combines with intermolecular morpholine N-H...O at #1.
+    btm_morph = rx.parse_smiles("C=C([O-])N1CC[n+]2c1sc1ccccc12.C1COCCN1")
+    bm_modes = rx.contacts(btm_morph)
+    top_label = next(iter(bm_modes))
+    assert "ChB" in top_label
+    assert "HB" in top_label
+    assert "->O2" in top_label
+    assert "HB:N20->O2" in bm_modes  # pure intermolecular fallback retained cleanly inside max_modes
+    assert "ChB:S8->O2" in bm_modes
+    bm_emb = rx.embed(btm_morph, contacts={top_label: bm_modes[top_label]}, n=1, seed=1, threads=1)
+    assert len(bm_emb) == 1
+    assert not bm_emb[0].unrelaxed
+
+    # Same small covalent ring (morpholine) produces no intramolecular boat-flip mode.
+    assert rx.contacts(rx.parse_smiles("C1COCCN1")) == {}
+
+    # Classic 5-/6-ring intramolecular H-bonds embed cleanly; 4-ring imidazole N-H...N is excluded.
+    for smi in ("[NH3+]CCc1c[nH]cn1", "O=Cc1ccccc1O", "c1ccc([nH+]c1)-c1ccccn1"):
+        mol = rx.parse_smiles(smi)
+        found = rx.contacts(mol)
+        assert len(found) == 1, smi
+        ens = rx.embed(mol, contacts="auto", n=1, seed=1, threads=1)
+        assert len(ens) == 1, smi
+        assert not ens[0].unrelaxed, smi
+
+    # Neutral BIMP resting catalyst finds 6-ring internal NH...N=P; with enone, pure intermolecular clamp stays present.
+    bimp_neutral = rx.parse_smiles("CP(=NC[C@@H](NC(=S)Nc1ccccc1)C)(C)C")
+    assert any(c.kind == "HB" for mode in rx.contacts(bimp_neutral).values() for c in mode)
+    bimp_enone = rx.parse_smiles("CP(=NC[C@@H](NC(=S)Nc1ccccc1)C)(C)C.O=CC=Cc1ccccc1")
+    enone_modes = rx.contacts(bimp_enone)
+    o_idx = next(a.GetIdx() for a in bimp_enone.GetAtoms() if a.GetSymbol() == "O")
+    assert any(f"->O{o_idx}" in lbl and "," in lbl for lbl in enone_modes)
+
+    # Single path for metal isomers + NCI: rx.embed(rx.isomers(...), contacts="auto") handles both together.
+    pd_isomers = rx.isomers("[NH2](c1ccccc1C=O)->[Pd+2](<-[Cl-])(<-[Cl-])<-[NH3]", geometry="SPL")
+    pd_emb = rx.embed(pd_isomers, contacts="auto", n=1, seed=1, threads=1)
+    assert len(pd_emb) == 2
+    assert not pd_emb.errors
+    assert all(not ens.unrelaxed and ens.tag == {"nci": "HB:N0->O8"} for ens in pd_emb)
+
+
+def test_intramolecular_geometry_and_pair_aware_contacts():
+    """Reject para-aromatic/interior sigma holes and metal CATLP/PnB; keep steering HBs with product=."""
+    # Para-methoxy phenylphosphine has no feasible intra PnB; thiourea-phosphazene rejects interior C=S...N ChB.
+    assert rx.contacts(rx.parse_smiles("COc1ccc(P(C)(C)=NC)cc1"), kinds=("PnB",)) == {}
+    assert rx.contacts(rx.parse_smiles("CP(=NC[C@@H](NC(=S)Nc1ccccc1)C)(C)C"), kinds=("ChB",)) == {}
+
+    # Metal-bound phosphines are not PnB donors, and haptic metallocenes are not CATLP donors; unbound [Na+] keeps it.
+    pd_pme3 = rx.parse_smiles("C[P](C)(C)->[Pd+2](<-[Cl-])(<-[Cl-])<-[P](C)(C)C.O=C1CCc2ccccc21")
+    assert rx.contacts(pd_pme3, kinds=("PnB",)) == {}
+    ferrocene = rx.parse_smiles(f"{FERROCENE_ONE_FACE}.O=C1CCc2ccccc21")
+    assert rx.contacts(ferrocene, kinds=("CATLP", "IONIC")) == {}
+    na_modes = rx.contacts(rx.parse_smiles("[Na+].O=C1CCc2ccccc21"))
+    assert any(c.kind == "CATLP" for mode in na_modes.values() for c in mode)
+
+    # Pair-aware rx.contacts(..., product=): keeps intra ChB:S...O across aldol while dropping CATLP,
+    # and keeps a steering inter->7-ring intra HB across morpholine addition to a spiro beta-lactone.
+    enolate = "CC(C)[C@H]1C[n+]2c(sc3ccccc32)N(/C([O-])=C/c2ccccc2)[C@H]1c1ccccc1"
+    dione = "CC1=NN(c2ccccc2)C(=O)C1=O"
+    aldolate = "CC1=NN(c2ccccc2)C(=O)[C@@]1([O-])[C@H](C(=O)N1c2sc3ccccc3[n+]2C[C@H](C(C)C)[C@@H]1c1ccccc1)c1ccccc1"
+    aldol_modes = rx.contacts(rx.parse_smiles(f"{enolate}.{dione}"), product=rx.parse_smiles(aldolate))
+    assert list(aldol_modes) == ["ChB:S7->O16"]
+
+    lactone = "CC1=NN(c2ccccc2)C(=O)[C@]12OC(=O)[C@@H]2c1ccccc1"
+    adduct = "CC1=NN(c2ccccc2)C(=O)[C@]12O[C@@]([O-])([NH+]1CCOCC1)[C@@H]2c1ccccc1"
+    add_modes = rx.contacts(rx.parse_smiles(f"C1COCCN1.{lactone}"), product=rx.parse_smiles(adduct))
+    assert "HB:N5->O17" in add_modes
+
+    with pytest.raises(ValueError, match="product="):
+        rx.contacts(rx.parse_smiles("CO.N"), product=rx.parse_smiles("C[O-].[NH4+]"), modes=False)

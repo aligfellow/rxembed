@@ -28,7 +28,7 @@ co-embed's least motion (`engine/coembed.follow`), holding each metal whose bond
 `stereo.kept_stereo` fills eligible point and double-bond stereo; `identity/species.retold_centres` maps metal
 arrangements on the shared atom order. Each species or contact mode is built on its own, and a collection keeps
 the failures in `.errors`. Automatic contact modes build pure single-kind and cooperative mixed-kind grips
-(using graph lone-pair acceptor capacity) and rank by strength without round-robin; reaction-pair co-embedding
+(using graph lone-pair acceptor capacity), combining inter-fragment grips with feasible 5-/6-ring intramolecular locks gated by RDKit distance-geometry bounds, and rank by strength without round-robin; reaction-pair co-embedding
 keeps only contacts valid on both endpoints beside the reaction's moving hydrogens, followed by the bare pair. The CX writer keeps mapped atoms in their specified relation to the coordination slots under
 proper rotations. Chemical identity ignores atom maps. `rx.cxsmiles(mol, reference=...)` keeps the supplied drawing's seat slots across a ligand
 edit on the same atom order and names them from the edited graph.

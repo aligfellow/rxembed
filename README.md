@@ -78,7 +78,7 @@ map. Dot-separated molecules embed in one frame with each free fragment kept bes
 
 ### Non-covalent contacts
 
-`rx.contacts` proposes binding modes between fragments, each a labelled tuple of contacts such as `HB:O3->N7`, and
+`rx.contacts` proposes binding modes between fragments and feasible 5-/6-ring intramolecular locks, each a labelled tuple of contacts such as `HB:O3->N7`, and
 `contacts=` holds them while embedding. `contacts="auto"` embeds up to `max_modes=` (8, or `None` for all) modes built from the default kinds: H-bonds
 (HB), halogen, chalcogen and pnictogen bonds (XB, ChB, PnB), ion pairs (IONIC) and cation lone pairs (CATLP).
 Kind names such as `contacts=("HB",)` build modes from those kinds only; strong directional kinds combine into

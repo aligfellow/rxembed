@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from functools import partial
@@ -11,7 +12,9 @@ from typing import TYPE_CHECKING
 import networkx as nx
 import numpy as np
 from rdkit import Chem
+from rdkit.Chem import rdDistGeom
 
+from rxembed.engine.atom_mapping import in_reactant_order
 from rxembed.engine.seeding import prepare, seed_conformers
 from rxembed.geometry.bounds import Sampling, probe_conformer
 from rxembed.geometry.constraints import canonical_key, is_index, resolve_core
@@ -258,20 +261,107 @@ def candidate_contacts(work, kinds):
     return tuple(c for name in kinds for c in found if c.kind == name)
 
 
-def _construction_contacts(work, kinds):
-    """Choose the inter-fragment holds, hydrogen budget and seed references from eligible candidates.
+_INTRA_RING_MIN = 5
+_INTRA_RING_MAX = 6
+_INTRA_HB_MAX = 7
+_SMALL_COVALENT_RING = 6
+_AROMATIC_SPAN = 3
 
-    Automatic requests take the first native H-bond reference, with ordinary hydrogens allocated later and protected
-    ones kept, and the most opposite sigma-hole reference. The strongest style wins on each site pair, ties keeping the
-    requested kind order.
+
+def _intra_context(work):
+    """Build bond graph, small rings, aromatic rings, metals and RDKit bounds matrix for intramolecular checks."""
+    bonds = nx.Graph(
+        (b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in work.GetBonds() if b.GetBondType() != Chem.BondType.ZERO
+    )
+    copy = Chem.RWMol(work)
+    metals = frozenset(bound_metals(copy))
+    # Detach haptic metal bonds on the bounds copy so RDKit computes ligand bounds without haptic C++ failures.
+    for metal in metals:
+        neighbours = [atom.GetIdx() for atom in copy.GetAtomWithIdx(metal).GetNeighbors()]
+        if any(len(site) > 1 for site in haptic_sites(copy, neighbours)):
+            for nb in neighbours:
+                copy.RemoveBond(metal, nb)
+    bounds_mol = copy.GetMol()
+    small_rings = tuple(frozenset(ring) for ring in Chem.GetSymmSSSR(bounds_mol) if len(ring) <= _SMALL_COVALENT_RING)
+    aromatic_rings = tuple(ring for ring in small_rings if all(work.GetAtomWithIdx(i).GetIsAromatic() for i in ring))
+    try:
+        bm = rdDistGeom.GetMoleculeBoundsMatrix(bounds_mol)
+    except RuntimeError:
+        bm = None
+    return bonds, small_rings, aromatic_rings, metals, bm
+
+
+def _intramolecular_feasible(contact, row, ctx):
+    """Return whether an intramolecular candidate forms a geometrically feasible directional pseudo-ring.
+
+    Allows 5- to 7-membered organic hydrogen-bond rings and 5- to 6-membered sigma-hole rings, rejects pairs sharing
+    a small covalent ring, paths routed through a metal centre, interior sigma-hole apexes, meta/para spans across
+    one aromatic ring, and pairs failing RDKit's distance/angle bounds before mode enumeration.
     """
-    pos, frag = work.GetConformer().GetPositions(), frag_map(work)
+    bonds, small_rings, aromatic_rings, metals, bm = ctx
+    if bm is None or not row.window or row.orient is None or len(contact.site_a) != 1 or len(contact.site_b) != 1:
+        return False
+    a, b = contact.site_a[0], contact.site_b[0]
+    if any(a in ring and b in ring for ring in small_rings) or not nx.has_path(bonds, a, b):
+        return False
+    path = nx.shortest_path(bonds, a, b)
+    ring_size = len(path) - 1 + (2 if row.via == "anchor" else 1)
+    ring_max = _INTRA_HB_MAX if contact.kind == "HB" else _INTRA_RING_MAX
+    if (
+        not (_INTRA_RING_MIN <= ring_size <= ring_max)
+        or metals.intersection(path)
+        or (row.via == "apex" and contact.via in path)
+        or any(len(ring.intersection(path)) >= _AROMATIC_SPAN for ring in aromatic_rings)
+    ):
+        return False
+    lo, hi = row.window
+    anchor = contact.via if row.via == "anchor" and contact.via is not None else a
+    lb_ab, ub_ab = float(bm[max(anchor, b), min(anchor, b)]), float(bm[min(anchor, b), max(anchor, b)])
+    if ub_ab < lo or (row.via != "anchor" and lb_ab > hi):
+        return False
+    if contact.via is None:
+        return True
+    other = a if row.via == "anchor" else contact.via
+    d_oa = float(bm[max(other, anchor), min(other, anchor)])
+    lb_ob, ub_ob = float(bm[max(other, b), min(other, b)]), float(bm[min(other, b), max(other, b)])
+    r_ab = lo if row.via == "anchor" else max(lo, lb_ab)
+    d_ob_min = math.sqrt(d_oa**2 + r_ab**2 - 2.0 * d_oa * r_ab * math.cos(math.radians(row.orient[0])))
+    return ub_ob >= d_ob_min and (row.via != "anchor" or lb_ob <= d_oa + hi)
+
+
+def _construction_contacts(work, kinds):
+    """Choose inter-fragment and feasible directional intramolecular holds, hydrogen budgets and seed references.
+
+    Haptic metal centres (e.g., metallocenes) are excluded from undirected CATLP/IONIC modes, and metal-bound
+    ligands are not treated as sigma-hole donors. Automatic requests take the first native H-bond reference, with
+    ordinary hydrogens allocated later and protected ones kept, and the most opposite feasible sigma-hole reference.
+    The strongest style wins on each site pair, ties keeping the requested kind order.
+    """
+    pos, frag, metals = work.GetConformer().GetPositions(), frag_map(work), frozenset(bound_metals(work))
+    haptic_metals = frozenset(
+        m
+        for m in metals
+        if any(
+            len(site) > 1 for site in haptic_sites(work, [nb.GetIdx() for nb in work.GetAtomWithIdx(m).GetNeighbors()])
+        )
+    )
+    metal_donors = frozenset(nb.GetIdx() for m in metals for nb in work.GetAtomWithIdx(m).GetNeighbors())
+    intra_ctx = None
     found = {}
     for candidate in candidate_contacts(work, kinds):
         contact = candidate
         row = KINDS[contact.kind]
-        if not (row.window or row.height) or len({frag[i] for i in (*contact.site_a, *contact.site_b)}) < 2:  # noqa: PLR2004
+        if not (row.window or row.height):
             continue
+        if contact.kind in ("CATLP", "IONIC") and haptic_metals.intersection((*contact.site_a, *contact.site_b)):
+            continue
+        if row.via == "apex" and contact.site_a[0] in metal_donors:
+            continue
+        if len({frag[i] for i in (*contact.site_a, *contact.site_b)}) < 2:  # noqa: PLR2004
+            if intra_ctx is None:
+                intra_ctx = _intra_context(work)
+            if not _intramolecular_feasible(contact, row, intra_ctx):
+                continue
         ordinary = _ordinary_hydrogens(work, contact.site_a[0]) if row.via == "anchor" else ()
         if contact.via in ordinary:
             contact = replace(contact, via=None)
@@ -578,7 +668,7 @@ def _kept_on_both(contact, pair, mol):
     same_p = pair.fragment[contact.site_a[0]] == pair.fragment[contact.site_b[0]]
     blocked = (
         bool(pair.moving.intersection((*contact.site_a, *contact.site_b, *reference)))
-        or same_r != same_p
+        or (same_r != same_p and KINDS[contact.kind].orient is None)
         or any(frozenset((x, y)) in pair.bonded for x in (*contact.site_a, *reference) for y in contact.site_b)
         or (contact.via is not None and frozenset((contact.site_a[0], contact.via)) not in pair.product_bonds)
         or (pair.kept is not None and (contact.kind, contact.site_a, contact.site_b) not in pair.kept)
@@ -635,52 +725,64 @@ def _collect_pool(pool, caps, seated, work, changed, unique):
                 unique.setdefault(_symmetry_key(work, choice, changed), choice)
 
 
-def _cooperative_pool(cands, *, explicit_kinds=False):
-    """Return contacts eligible for a joint mixed-kind grip: HB+XB in auto, or requested kinds except bare IONIC."""
+def _cooperative_pool(cands, frag, *, explicit_kinds=False):
+    """Return contacts that combine cleanly: HB+XB (or explicit non-IONIC kinds) plus 5-/6-ring intra locks."""
     allowed = {c.kind for c in cands} - {"IONIC"} if explicit_kinds else _COOPERATIVE_KINDS
-    return [c for c in cands if c.kind in allowed]
+    return [c for c in cands if c.kind in allowed or (frag[c.site_a[0]] == frag[c.site_b[0]] and c.kind != "IONIC")]
 
 
 def auto_binding_modes(work, kinds=_AUTO_KINDS, *, pair=None, max_modes=MAX_MODES, explicit_kinds=False):
     """Return up to `max_modes` binding modes on `work` (all when None), best first, as ``{label: mode}``.
 
-    Each active kind builds its own maximal donor-to-acceptor grips (bent contacts up to acceptor capacity, sigma holes
-    up to free lone pairs), and strong directional kinds (or explicitly requested kinds) also build joint mixed-kind
-    grips. Modes split reciprocals, deduplicate by symmetry and rank by `_mode_score`. For a reaction's `pair` every
-    contact is one both endpoints keep (`_kept_on_both`), acceptors start with the lone pairs its relay takes, and
-    symmetry is judged on both endpoints.
+    Builds pure single-kind grips (inter- and intra-fragment apart so an internal lock never starves substrate binding)
+    and one cooperative mixed-kind grip combining HB+XB (or explicitly requested non-IONIC kinds) with feasible
+    5-/6-ring intramolecular locks. Modes deduplicate by symmetry and rank strictly by `_mode_score`. For a reaction's
+    `pair` every contact stays valid on both endpoints (`_kept_on_both`), relay lone pairs are reserved, and symmetry
+    marks changed bonds.
     """
     validate_max_modes(max_modes)
     cands = [c for c in _construction_contacts(work, kinds) if pair is None or _kept_on_both(c, pair, work)]
     caps = {acc: _acceptor_caps(work, acc) for acc in {_acc_key(c) for c in cands}}
     seated, changed = (None, ()) if pair is None else (pair.seated, pair.changed)
+    frag = frag_map(work)
+    inter = [c for c in cands if frag[c.site_a[0]] != frag[c.site_b[0]]]
+    intra = [c for c in cands if frag[c.site_a[0]] == frag[c.site_b[0]]]
     unique: dict[str, list[Contact]] = {}
-    active = []
-    for kind in dict.fromkeys(kinds):
-        subset = [c for c in cands if c.kind == kind]
-        if subset:
-            active.append(kind)
-            _collect_pool(subset, caps, seated, work, changed, unique)
-    if len(active) > 1:
-        joint = _cooperative_pool(cands, explicit_kinds=explicit_kinds)
-        if len({c.kind for c in joint}) > 1:
-            _collect_pool(joint, caps, seated, work, changed, unique)
+    for group in (inter, intra):
+        for kind in dict.fromkeys(kinds):
+            if subset := [c for c in group if c.kind == kind]:
+                _collect_pool(subset, caps, seated, work, changed, unique)
+    joint = _cooperative_pool(cands, frag, explicit_kinds=explicit_kinds)
+    if len({c.kind for c in joint}) > 1 or (inter and intra):
+        _collect_pool(joint, caps, seated, work, changed, unique)
     ranked = sorted(unique.values(), key=partial(_mode_score, work), reverse=True)
     kept = ranked if max_modes is None else ranked[:max_modes]
     return {_mode_label(work, mode): tuple(mode) for mode in kept}
 
 
-def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1, max_modes=MAX_MODES):
+def _pair_with_kept(mol, product, kinds):
+    """Build `_Pair` for `mol` and `product` (in `mol`'s atom order), recording contacts valid on `product`."""
+    pair = _pair(mol, product)
+    product_work = _rough(product)
+    kept = frozenset((c.kind, c.site_a, c.site_b) for c in _construction_contacts(product_work, kinds))
+    return replace(pair, kept=kept)
+
+
+def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1, max_modes=MAX_MODES, product=None):
     """Return labelled tuples of non-covalent contacts of `mol`, to pass to ``embed(contacts=)``.
 
     ``observed=True`` reads conformer `conf_id` without moving it, and ``modes=False`` lists the candidates; both give
-    one-contact tuples. Otherwise the result is the inter-fragment binding modes, read on the first conformer or a
-    probe, at most `max_modes` (all when None), best first. `kinds` selects `KINDS` rows: directional and ionic kinds
-    for modes by default, every row otherwise. Hydrogens are added on a copy, heavy-atom indices kept. Pass the whole
-    result to embed every mode, or one value.
+    one-contact tuples. Otherwise the result is the binding modes (inter-fragment and feasible directional
+    intramolecular), read on the first conformer or a probe, at most `max_modes` (all when None), best first. When
+    `product` is given, modes keep only contacts valid on both endpoints, reserving moving-hydrogen acceptors and
+    blocking moving hydrogens. `kinds` selects `KINDS` rows: directional and ionic kinds for modes by default, every
+    row otherwise. Hydrogens are added on a copy, heavy-atom indices kept. Pass the whole result to embed every mode,
+    or one value.
     """
     mol = require_mol(mol, "rx.contacts", geometry=observed)
     validate_max_modes(max_modes)
+    if product is not None and (observed or not modes):
+        raise ValueError("product= applies to binding modes; omit observed=True and modes=False")
     chosen = tuple(KINDS) if kinds is None else tuple(kinds)
     if unknown := [name for name in chosen if name not in KINDS]:
         raise ValueError(f"unknown contact kind(s) {unknown}; choose from {list(KINDS)}")
@@ -689,9 +791,15 @@ def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1, max_mod
     mol = Chem.AddHs(mol, addCoords=bool(mol.GetNumConformers()))
     work = _rough(mol)
     if modes:
+        mode_kinds = _AUTO_KINDS if kinds is None else chosen
+        pair = None
+        if product is not None:
+            partner = Chem.AddHs(require_mol(product, "rx.contacts"), addCoords=bool(product.GetNumConformers()))
+            pair = _pair_with_kept(mol, in_reactant_order(mol, partner), mode_kinds)
         return auto_binding_modes(
             work,
-            kinds=_AUTO_KINDS if kinds is None else chosen,
+            kinds=mode_kinds,
+            pair=pair,
             max_modes=max_modes,
             explicit_kinds=kinds is not None,
         )
@@ -782,13 +890,9 @@ def contact_modes(disc, contacts, *, product=None, max_modes=MAX_MODES):
         return {label: contact_terms(mode, disc) for label, mode in contacts.items()} or {None: None}
     if (kinds := automatic(contacts)) is None:
         return {None: None} if contacts is None else {_mode_label(disc, contacts): contact_terms(contacts, disc)}
-    pair = None if product is None else _pair(disc, product)
     try:
         work = _rough(disc)
-        if pair is not None:
-            product_work = _rough(product)
-            kept = frozenset((c.kind, c.site_a, c.site_b) for c in _construction_contacts(product_work, kinds))
-            pair = replace(pair, kept=kept)
+        pair = None if product is None else _pair_with_kept(disc, product, kinds)
         modes = auto_binding_modes(work, kinds, pair=pair, max_modes=max_modes, explicit_kinds=contacts != "auto")
     except (RuntimeError, ValueError, nx.NetworkXException) as err:  # RDKit's probe embed and the contact reading
         raise ValueError(
@@ -796,7 +900,7 @@ def contact_modes(disc, contacts, *, product=None, max_modes=MAX_MODES):
             "explicitly"
         ) from err
     if not modes:
-        logger.info("contacts='auto': no inter-fragment NCI binding mode detected -> plain embed")
+        logger.info("contacts='auto': no NCI binding mode detected -> plain embed")
         return {None: None}
     logger.info("contacts='auto': %d binding modes", len(modes))
     blocked = frozenset() if pair is None else pair.moving
