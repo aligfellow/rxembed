@@ -849,26 +849,35 @@ def test_wet_pd_diammine_coembeds_modes_keeping_failed_counts():
     pairs, chosen = (rx.coembed(*wet, contacts=request, n=1, seed=1, threads=1) for request in ("auto", modes))
 
     assert (type(pairs), type(chosen)) == (rx.CoembeddedSet, rx.CoembeddedSet)
-    assert [pair.reactant.tag for pair in chosen] == [pair.reactant.tag for pair in pairs]
+    assert [pair.reactant.tag for pair in chosen] == [pair.reactant.tag for pair in pairs if pair.reactant.tag]
+    assert pairs[-1].reactant.tag == {}
     assert pairs
     assert pairs.errors
-    assert len(pairs) + len(pairs.errors) == len(modes)
+    assert len(pairs) + len(pairs.errors) == len(modes) + 1
     assert all(error.failures for error in pairs.errors)
     for pair in pairs:
         assert pair.reactant.tag == pair.product.tag
-        assert pair.reactant.tag["nci"] in modes
+        if pair.reactant.tag:
+            assert pair.reactant.tag["nci"] in modes
         for endpoint in (pair.reactant, pair.product):
             assert all(report.ok for report in endpoint.check().values())
 
 
 def test_coembed_holds_contacts_unless_the_reaction_bonds_them():
-    """The acid proton H9 moves onto the amine N5, so an H9...N5 contact holds in the reactant alone."""
-    results = rx.coembed("CC(=O)O.CN>>CC(=O)[O-].C[NH3+]", contacts="auto", n=1, seed=1)
+    """Automatic pair modes drop moving-H contacts and end with None; explicit reactant modes still hold."""
+    pair_results = rx.coembed("CC(=O)O.CN>>CC(=O)[O-].C[NH3+]", contacts=("HB",), n=1, seed=1)
+    assert type(pair_results) is rx.CoembeddedSet
+    pair_labels = [result.reactant.tag.get("nci") for result in pair_results]
+    assert pair_labels == [result.product.tag.get("nci") for result in pair_results]
+    assert pair_labels[-1] is None
+    assert not any(label and "O3->N5" in label for label in pair_labels)
+    assert any(label and "N5->O2" in label for label in pair_labels)
 
-    labels = [result.reactant.tag["nci"] for result in results]
-    assert labels == [result.product.tag["nci"] for result in results]
+    reactant_modes = rx.contacts(rx.parse_smiles("CC(=O)O.CN"), kinds=("HB",))
+    explicit = rx.coembed("CC(=O)O.CN>>CC(=O)[O-].C[NH3+]", contacts=reactant_modes, n=1, seed=1)
+    labels = [result.reactant.tag["nci"] for result in explicit]
     assert any("O3->N5" in label for label in labels)
-    for result in results:
+    for result in explicit:
         ends = (result.reactant.mol, result.product.mol)
         held = [set(end.cons.contacts.distances) for end in (result.reactant, result.product)]
         for i, j in held[0]:

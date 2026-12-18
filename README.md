@@ -79,8 +79,10 @@ map. Dot-separated molecules embed in one frame with each free fragment kept bes
 ### Non-covalent contacts
 
 `rx.contacts` proposes binding modes between fragments, each a labelled tuple of contacts such as `HB:O3->N7`, and
-`contacts=` holds them while embedding. `contacts="auto"` embeds every mode built from the default kinds: H-bonds
+`contacts=` holds them while embedding. `contacts="auto"` embeds up to `max_modes=` (8, or `None` for all) modes built from the default kinds: H-bonds
 (HB), halogen, chalcogen and pnictogen bonds (XB, ChB, PnB), ion pairs (IONIC) and cation lone pairs (CATLP).
+Kind names such as `contacts=("HB",)` build modes from those kinds only; strong directional kinds combine into
+cooperative mixed-kind grips alongside pure single-kind fallbacks, ranked by strength.
 
 ```python
 pair = "CC(=O)O.c1ccncc1"
@@ -276,7 +278,8 @@ turns is neither reacting nor aligned; the rest are spectators, including atoms 
 changes, as between resonance forms. A change of a metal's arrangement reacts at the metal and the fewest donors
 that move. `spectator_atoms=` and `react_atoms=` select the aligned and reacting atoms, and `constrain=` and
 `contacts=` hold both endpoints where they apply, all by reactant index.
-`contacts="auto"` gives a `CoembeddedSet`, one `Coembedded` per binding mode, with the failed modes in `.errors`. For
+`contacts="auto"` or kind names give a `CoembeddedSet`, one `Coembedded` per pair-aware binding mode (contacts
+valid on both endpoints without allocating moving hydrogens, followed by the bare pair), with failed modes in `.errors`. For
 reaction-path sampling, request more than three pairs and inspect their approach geometries. Keep the shared frame
 with `align=False` when writing and `auto_align=False` when drawing with `xyzrender`.
 

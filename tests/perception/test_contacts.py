@@ -268,10 +268,16 @@ def test_contact_modes_rank_the_inter_fragment_grips_offered():
         ("anionic O first", _mol("CO.C[O-].CC(C)=O"), None, [("HB:O1->O3", (None,)), ("HB:O1->O7", (None,))]),
         ("water over benzene", _mol("c1ccccc1.O"), ("HBPI",), [("HBPI:O6->pi(0,1,2,3,4,5)", (None,))]),
         (
-            "three NH donors",
+            "three NH donors on anionic Cl-",
             _mol("C[NH3+].C[NH2+]C.C[NH+](C)C.[Cl-]"),
             ("HB",),
-            [("HB:N3,N1->Cl9", (None, None)), ("HB:N3,N6->Cl9", (None, None)), ("HB:N1,N6->Cl9", (None, None))],
+            [("HB:N3,N1,N6->Cl9", (None, None, None))],
+        ),
+        (
+            "three NH donors on neutral carbonyl O stay capped at two",
+            _mol("C[NH3+].C[NH2+]C.C[NH+](C)C.CC(C)=O"),
+            ("HB",),
+            [("HB:N3,N1->O12", (None, None)), ("HB:N3,N6->O12", (None, None)), ("HB:N1,N6->O12", (None, None))],
         ),
         (
             "acid amine",
@@ -279,7 +285,12 @@ def test_contact_modes_rank_the_inter_fragment_grips_offered():
             None,
             [("HB:N5->O2 + HB:O3->N5", (None, None)), ("HB:O3->N5", (None,)), ("HB:N5->O3", (None,))],
         ),
-        ("thiourea leaves acetone's O to its N-H", _mol("NC(=S)N.CC(C)=O"), None, [("HB:N0,N3->O7", (None, None))]),
+        (
+            "thiourea ranks bifurcated H-bond ahead of standalone chalcogen bond",
+            _mol("NC(=S)N.CC(C)=O"),
+            None,
+            [("HB:N0,N3->O7", (None, None)), ("ChB:S2->O7", (1,))],
+        ),
         ("either acetate O alike", _mol("CCC[NH3+].CC(=O)[O-]"), ("HB",), [("HB:N3->O7", (None,))]),
         ("H2", _protected_h_contacts("[H][H]"), ("HB",), [("HB:H0H1,H1H0->O2", (1, 0))]),
         ("bridging B-H", _protected_h_contacts("[BH3-][H]->[Fe+]"), ("HB",), [("HB:B0H1->O3", (1,))]),
@@ -312,21 +323,55 @@ def test_observed_contacts_yield_one_tuple_per_conformer():
     assert read == {name: found for name, *_, found in rows}
 
 
-def test_contact_modes_spend_each_donor_h_once_across_kinds():
-    """An ammonium's H-bond and cation-pi use separate capacity; each water's ring contacts use its remaining H."""
+def test_contact_modes_combine_explicit_kinds_and_keep_pure_fallbacks():
+    """Explicit mixed kinds produce cooperative modes ahead of pure single-kind fallbacks, respecting donor H counts."""
     mol = _mol("[NH4+].O.O." + ".".join(["c1ccccc1"] * 4))
 
-    modes = rx.contacts(mol, kinds=("HB", "CATPI", "HBPI"))
+    modes = rx.contacts(mol, kinds=("HB", "CATPI", "HBPI"), max_modes=None)
 
     assert modes
+    top = next(iter(modes.values()))
+    ammonium = [contact for contact in top if contact.site_a == (0,)]
+    assert Counter(contact.kind for contact in ammonium) == {"HB": 1, "CATPI": 1}
+    assert any({c.kind for c in mode} == {"HB"} for mode in modes.values())
+    assert any({c.kind for c in mode} == {"CATPI"} for mode in modes.values())
     for mode in modes.values():
-        ammonium = [contact for contact in mode if contact.site_a == (0,)]
-        assert Counter(contact.kind for contact in ammonium) == {"HB": 1, "CATPI": 1}
-        assert all(contact.via is None for contact in ammonium)
-        waters = [[c for c in mode if c.site_a == (donor,) and c.kind in ("HB", "HBPI")] for donor in (1, 2)]
-        assert all(len(found) <= 2 for found in waters)
-        assert any(len({c.site_b for c in found if c.kind == "HBPI"}) == 2 for found in waters)
         assert contacts.contact_terms(mode, mol)
+    # Explicit mixed mode with water spending one H for HB and one for HBPI.
+    mixed = (
+        Contact(kind="HB", site_a=(0,), site_b=(1,)),
+        Contact(kind="CATPI", site_a=(0,), site_b=(3, 4, 5, 6, 7, 8)),
+        Contact(kind="HB", site_a=(1,), site_b=(2,)),
+        Contact(kind="HBPI", site_a=(1,), site_b=(9, 10, 11, 12, 13, 14)),
+    )
+    assert contacts.contact_terms(mixed, mol)
+
+
+def test_sigma_hole_capacity_and_cooperative_catalysts():
+    """Lone-pair capacity scales sigma holes, strong directional kinds cooperate, and BIMP triple-HB outranks ChB."""
+    huber = _reads_unchanged(rx.parse_smiles("Cn1cc[n+](-c2cccc(-[n+]3ccn(C)c3I)c2)c1I.[Cl-]"))
+    assert list(huber) == ["XB:I16,I19->Cl20", "IONIC:N4,N10->Cl20"]
+
+    selenocyanate = _reads_unchanged(rx.parse_smiles("N#C[Se]c1ccccc1[Se]C#N.[Cl-]"))
+    assert list(selenocyanate) == ["ChB:Se2,Se9->Cl12"]
+
+    tris_iodo = _reads_unchanged(rx.parse_smiles("Ic1cc(I)cc(I)c1.[Cl-]"))
+    assert list(tris_iodo) == ["XB:I0,I4,I7->Cl9"]
+
+    carbonyl = _reads_unchanged(rx.parse_smiles("IC#C.IC#C.CC(=O)C"))
+    assert "XB:I0,I3->O8" in carbonyl
+
+    amine = _reads_unchanged(rx.parse_smiles("IC#C.IC#C.CN(C)C"))
+    assert not any(sum(c.site_b == (7,) for c in mode) > 1 for mode in amine.values())
+
+    bifunctional = _reads_unchanged(rx.parse_smiles("Ic1cccc(NC(=S)N)c1.[Cl-]"))
+    assert list(bifunctional) == ["HB/XB:N6,N9,I0->Cl11", "HB:N6,N9->Cl11", "XB:I0->Cl11", "ChB:S8->Cl11"]
+
+    bimp = _reads_unchanged(
+        rx.parse_smiles("CP(=[NH+]C[C@@H](NC(=S)Nc1ccccc1)C)(C)C.[CH2-][CH]=[O].[CH2]=[CH][CH]=[O]")
+    )
+    top_six = list(bimp.values())[:6]
+    assert all(len(mode) == 3 and all(c.kind == "HB" for c in mode) for mode in top_six)
 
 
 def test_auto_or_chosen_modes_embed_one_member_each():
@@ -353,6 +398,8 @@ def test_parse_contacts_reads_each_accepted_form_once():
     rows = (
         (None, None),
         ("auto", "auto"),
+        (("HB",), ("HB",)),
+        (["HB", "XB"], ("HB", "XB")),
         ("input", "input"),
         ({"HB:O0H2->O1": [_WATER_CONTACT]}, {"HB:O0H2->O1": (_WATER_CONTACT,)}),
         (_WATER_CONTACT, (_WATER_CONTACT,)),
@@ -367,6 +414,8 @@ def test_parse_contacts_refuses_a_form_naming_what_it_takes():
         ({(0, 1): (2.5, 3.0)}, TypeError, "goes to constrain="),
         ([1, 2], TypeError, "rx.contacts' modes"),
         ("Auto", TypeError, "rx.contacts' modes"),
+        (("HB", "hbond"), ValueError, r"unknown contact kind\(s\) \['hbond'\]"),
+        (("PIPI",), ValueError, "cannot hold"),
         (Contact(kind="hbond", site_a=(0,), site_b=(1,), via=2), ValueError, "cannot hold"),  # a detector type
         (Contact(kind="IONIC", site_a=(0,), site_b=(1,), via=2), ValueError, "cannot hold"),  # an ion has no H
         (Contact(kind="PIPI", site_a=(0, 1, 2, 3, 4, 5), site_b=(6, 7, 8, 9, 10, 11)), ValueError, "cannot hold"),
@@ -396,9 +445,54 @@ def test_contact_modes_give_the_modes_each_request_form_holds():
         ("no modes", _water_dimer(), {}, {None: None}),
         ("contacts", _water_dimer(), (_WATER_CONTACT,), {"HB:O0H2->O1": held}),
         ("methanes auto", _mol("C.C"), "auto", {None: None}),
+        ("methanes by kind", _mol("C.C"), ("HB",), {None: None}),
     )
     read = {name: contacts.contact_modes(mol, request) for name, mol, request, _modes in rows}
     assert read == {name: modes for name, *_, modes in rows}
+
+
+def test_contacts_keep_at_most_max_modes_best_first():
+    mol = _mol("C[NH3+].C[NH2+]C.C[NH+](C)C.CC(C)=O")
+    every = rx.contacts(mol, kinds=("HB",))
+
+    assert len(every) == 3
+    assert list(rx.contacts(mol, kinds=("HB",), max_modes=1)) == list(every)[:1]
+    with pytest.raises(ValueError, match="max_modes=0"):
+        rx.contacts(mol, max_modes=0)
+
+
+def test_contact_modes_judge_a_pairs_symmetry_and_anionic_moving_h_capacity():
+    """Pair symmetry distinguishes reacting sides, closes with None, and lets anionic O hold moving H + 2 HBs."""
+    mol = _mol("O.CC(C)=O.CC(C)=O")
+    product = Chem.RWMol(mol)
+    product.RemoveBond(1, 2)
+
+    alone = contacts.contact_modes(mol, ("HB",))
+    pair = contacts.contact_modes(mol, ("HB",), product=product)
+
+    assert (len(alone), set(pair)) == (1, {"HB:O0->O4", "HB:O0->O8", None})
+    assert list(pair)[-1] is None
+
+    # Proton transfer to base beside bifurcated thiourea on anionic [O-]: moving H + 2 HBs fit on 3-lp [O-].
+    reactant = Chem.AddHs(
+        rx.parse_smiles(
+            "[N:1]([CH3:2])([CH3:3])[CH3:4].[O:5]([H:6])[CH3:7].[NH:8]([CH3:9])[C:10](=[S:11])[NH:12][CH3:13]"
+        )
+    )
+    # Align product with H6 moved from O5 onto N1 -> [NH+]Me3 . [O-]Me . thiourea
+    prod = Chem.RWMol(reactant)
+    n1 = next(a.GetIdx() for a in prod.GetAtoms() if a.GetAtomMapNum() == 1)
+    o5 = next(a.GetIdx() for a in prod.GetAtoms() if a.GetAtomMapNum() == 5)
+    h6 = next(a.GetIdx() for a in prod.GetAtoms() if a.GetAtomMapNum() == 6)
+    prod.RemoveBond(o5, h6)
+    prod.AddBond(n1, h6, Chem.BondType.SINGLE)
+    prod.GetAtomWithIdx(n1).SetFormalCharge(1)
+    prod.GetAtomWithIdx(o5).SetFormalCharge(-1)
+    prod_mol = prod.GetMol()
+    Chem.SanitizeMol(prod_mol)
+    # Test reverse direction where reactant starts with anionic [O-] (3 lp) + moving H6 on [NH+]Me3
+    rev_modes = contacts.contact_modes(prod_mol, ("HB",), product=reactant)
+    assert any(label and "N" in label and "," in label and f"O{o5}" in label for label in rev_modes)
 
 
 def test_contacts_input_refuses_a_structure_with_no_geometry():

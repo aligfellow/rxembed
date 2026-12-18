@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -14,7 +14,7 @@ from rdkit import Chem
 
 from rxembed.engine.seeding import prepare, seed_conformers
 from rxembed.geometry.bounds import Sampling, probe_conformer
-from rxembed.geometry.constraints import canonical_key, resolve_core
+from rxembed.geometry.constraints import canonical_key, is_index, resolve_core
 from rxembed.graph import bound_metals, frag_map, haptic_sites
 from rxembed.identity.arrangements import enumerate_isomers
 from rxembed.identity.reading import IsomerRequest, requested_centre
@@ -319,13 +319,21 @@ def observed_contacts(mol, conf_ids, *, interfragment=False):
 
 # modes read atom kinds by default: ring contacts are soft, and a rough conformer shows spurious ones
 _AUTO_KINDS = ("HB", "XB", "ChB", "PnB", "IONIC", "CATLP")
-_ANCHOR_KINDS = {"HB", "IONIC", "CATLP"}  # strong enough to make a mode alone; the rest ride along one
 # a directional H-bond defines a structure; a bare ion pair (R4N+...Cl-) is strong but undirected
 _STRENGTH = {"CATLP": 4, "HB": 4, "IONIC": 3, "XB": 3, "ChB": 2, "PnB": 2}
-# Only bent contacts share an acceptor (a bifurcated clamp); several sigma holes cannot all aim at one.
+_COOPERATIVE_KINDS = frozenset({"HB", "XB"})  # directional intermolecular kinds that combine cleanly
+# Bent contacts share an acceptor up to its bent cap; linear sigma holes aim along distinct free lone pairs.
 _BIFURCATING = {"HB", "IONIC", "CATLP"}
-_ACCEPTOR_CAP = 2  # bent contacts one acceptor takes in a binding mode
-_MAX_MODES = 8  # binding modes kept, best first
+_ACCEPTOR_CAP = 2  # bent contacts a neutral acceptor takes in a binding mode
+_ANIONIC_CAP = 3  # bent contacts a 3+ lone-pair anion ([O-], [Cl-], [S-]) takes (e.g., moving H + bifurcated clamp)
+MAX_MODES = 8  # binding modes kept by default, best first (`max_modes=`)
+_HOLDABLE_KINDS = tuple(name for name, row in KINDS.items() if row.window or row.height)
+
+
+def validate_max_modes(max_modes):
+    """Refuse a `max_modes=` argument that is neither None nor a positive integer."""
+    if max_modes is not None and (not is_index(max_modes) or max_modes < 1):
+        raise ValueError(f"max_modes={max_modes!r}: give a positive integer or None")
 
 
 def _resolve_reciprocal(sk):
@@ -355,14 +363,40 @@ def _acc_key(c):
     return ("atom", c.site_b[0]) if len(c.site_b) == 1 else ("ring", *c.site_b)
 
 
-def _accepts(c, count):
-    """Return whether the acceptor of `c` can take it: bent contacts up to `_ACCEPTOR_CAP`, a sigma hole only alone.
+def _free_lone_pairs(mol, idx):
+    """Return an atom's free lone-pair count derived from valence electrons, charge, radicals and bonds."""
+    atom = mol.GetAtomWithIdx(idx)
+    outer = Chem.GetPeriodicTable().GetNOuterElecs(atom.GetAtomicNum())
+    valence = atom.GetTotalNumHs()
+    for bond in atom.GetBonds():
+        if bond.GetBondType() == Chem.BondType.DATIVE:
+            if bond.GetBeginAtomIdx() == idx:
+                valence += 2
+        else:
+            valence += bond.GetBondTypeAsDouble()
+    return (outer - atom.GetFormalCharge() - atom.GetNumRadicalElectrons() - round(valence)) // 2
 
-    `count[acc]` is ``[#bent, #linear]`` already seated there. A sigma hole aims along a lone pair the grip already
-    uses, so it rides along only on an acceptor no other contact takes.
+
+def _acceptor_caps(mol, key):
+    """Return ``(bent_cap, sigma_cap)`` for acceptor `key`: lone-pair count for sigma holes, 3 on 3+ lp anions."""
+    if key[0] != "atom":
+        return (_ACCEPTOR_CAP, 1)
+    pairs = _free_lone_pairs(mol, key[1])
+    anionic = mol.GetAtomWithIdx(key[1]).GetFormalCharge() < 0
+    bent_cap = min(_ANIONIC_CAP, max(_ACCEPTOR_CAP, pairs)) if anionic else _ACCEPTOR_CAP
+    return (bent_cap, max(1, pairs))
+
+
+def _accepts(c, count, caps):
+    """Return whether the acceptor of `c` can take it: bent up to `bent_cap`, sigma holes up to free lone pairs.
+
+    `count[acc]` is ``[#bent, #linear]`` already seated there. A sigma hole aims along a free lone pair, so
+    bent contacts already seated (such as a reaction relay's H-bonds) reduce the remaining lone pairs.
     """
-    bent, lin = count[_acc_key(c)]
-    return bent < _ACCEPTOR_CAP if c.kind in _BIFURCATING else bent == lin == 0
+    key = _acc_key(c)
+    bent, lin = count[key]
+    bent_cap, sigma_cap = caps[key]
+    return bent < bent_cap if c.kind in _BIFURCATING else bent + lin < sigma_cap
 
 
 def _seat(c, count, delta):
@@ -373,9 +407,9 @@ def _seat(c, count, delta):
 _MAX_ASSIGNMENTS = 256  # a count bound on the enumeration, not a score bound: hitting it warns
 
 
-def _can_saturate(contact, count, remaining):
+def _can_saturate(contact, count, remaining, caps):
     """Return whether remaining donor groups could fill `contact`'s acceptor, counting each group once."""
-    if not _accepts(contact, count):
+    if not _accepts(contact, count, caps):
         return True
     key = _acc_key(contact)
     bent = contact.kind in _BIFURCATING
@@ -383,14 +417,23 @@ def _can_saturate(contact, count, remaining):
     for _donor, options in remaining:
         if any(_acc_key(c) == key and (c.kind in _BIFURCATING) == bent for c in options):
             _seat(contact, possible, +1)
-    return not _accepts(contact, possible)
+    return not _accepts(contact, possible, caps)
 
 
-def _maximal_assignments(by_near):
-    """Return every maximal donor-to-acceptor assignment of the anchor contacts, up to `_MAX_ASSIGNMENTS`.
+def _counts(seated=None):
+    """Return a fresh ``{acceptor: [#bent, #linear]}`` count, starting from `seated`."""
+    count = defaultdict(lambda: [0, 0])
+    for key, value in (seated or {}).items():
+        count[key] = list(value)
+    return count
+
+
+def _maximal_assignments(by_near, caps, seated=None):
+    """Return every maximal donor-to-acceptor assignment of `by_near`, up to `_MAX_ASSIGNMENTS`.
 
     `by_near` is ``[(anchor, [contacts]), ...]``, each donor's mutually exclusive contacts. A donor is skipped only when
-    every option is blocked, and a branch is pruned when the remaining donors cannot fill an acceptor.
+    every option is blocked, and a branch is pruned when the remaining donors cannot fill an acceptor. `seated` counts
+    what each acceptor already takes, as `_accepts` reads it.
     """
     out = []
     truncated = False
@@ -400,12 +443,12 @@ def _maximal_assignments(by_near):
         if len(out) >= _MAX_ASSIGNMENTS:
             truncated = True
             return
-        if any(not _can_saturate(c, count, by_near[i:]) for c in skipped):
+        if any(not _can_saturate(c, count, by_near[i:], caps) for c in skipped):
             return
         if i == len(by_near):
             out.append(list(chosen))
             return
-        placeable = [c for c in by_near[i][1] if _accepts(c, count)]
+        placeable = [c for c in by_near[i][1] if _accepts(c, count, caps)]
         if not placeable:
             bt(i + 1, chosen, count, skipped)
             return
@@ -417,7 +460,7 @@ def _maximal_assignments(by_near):
             _seat(c, count, -1)
         bt(i + 1, chosen, count, (*skipped, *placeable))
 
-    bt(0, [], defaultdict(lambda: [0, 0]), ())
+    bt(0, [], _counts(seated), ())
     if truncated:  # depth-first, so the kept assignments favour the first donors' first acceptors
         logger.warning(
             "contacts: stopped at %d assignments and may miss the best grip; see rx.contacts(mol, modes=False)",
@@ -426,38 +469,19 @@ def _maximal_assignments(by_near):
     return out
 
 
-def _augment_with_aux(combo, aux, mol):
-    """Add auxiliary contacts to an anchor grip where their donors and acceptors have capacity; return `combo`.
-
-    A weak contact only strengthens a grip an anchor makes.
-    """
-    used = defaultdict(int)
-    count = defaultdict(lambda: [0, 0])
-    for c in combo:
-        used[_donor_key(c)] += 1
-        _seat(c, count, +1)
-    for c in aux:
-        donor = _donor_key(c)
-        capacity = len(_ordinary_hydrogens(mol, donor[1])) if donor[0] == "hydrogen" else 1
-        if used[donor] < capacity and _accepts(c, count):
-            combo.append(c)
-            used[donor] += 1
-            _seat(c, count, +1)
-    return combo
-
-
 def _mode_score(mol, contacts):
-    """Return a binding mode's sort key: contact count, then strength, acceptor basicity and bifurcated clamps.
+    """Return a binding mode's sort key: strength, count, acceptor basicity and bifurcated clamps.
 
-    An anionic acceptor outranks a neutral one. xyzgraph offers no N whose lone pair a pi system spends (amide,
-    aniline, pyrrole), so among neutral acceptors an N keeps its pair and outranks O, S and halides.
+    Strong directional grips outrank weak incidental ones, and an anionic acceptor outranks a neutral one. xyzgraph
+    offers no N whose lone pair a pi system spends (amide, aniline, pyrrole), so among neutral acceptors an N keeps its
+    pair and outranks O, S and halides.
     """
     accs = defaultdict(int)
     for c in contacts:
         accs[_acc_key(c)] += 1
     return (
-        len(contacts),  # most contacts (best grip)
-        sum(_STRENGTH.get(c.kind, 0) for c in contacts),  # then strongest contact types
+        sum(_STRENGTH.get(c.kind, 0) for c in contacts),  # strongest overall grip first
+        len(contacts),  # then contact count
         sum(len(c.site_b) == 1 and mol.GetAtomWithIdx(c.site_b[0]).GetFormalCharge() < 0 for c in contacts),
         sum(len(c.site_b) == 1 and mol.GetAtomWithIdx(c.site_b[0]).GetAtomicNum() == 7 for c in contacts),  # noqa: PLR2004  nitrogen
         sum(1 for v in accs.values() if v > 1),  # then bifurcated clamps
@@ -480,15 +504,110 @@ def _mode_label(mol, contacts):
     return " + ".join(parts)
 
 
-def _symmetry_key(mol, contacts):
+@dataclass(frozen=True, slots=True)
+class _Pair:
+    """Hold what a reaction's pair fixes for the contacts around it, in the reactant's atom order.
+
+    `moving` hydrogens change their heavy partner; `bonded` atom pairs are bonded in either endpoint or joined by a
+    moving H's H-bond; `reactant_fragment` and `fragment` give each atom's fragment on reactant and product; `seated`
+    counts the acceptor lone pairs a moving H's H-bond takes, the larger endpoint's; `changed` bonds, ``(i, j, side)``,
+    are those only the reactant (0) or the product (1) has.
+    """
+
+    moving: frozenset
+    bonded: frozenset
+    product_bonds: frozenset
+    reactant_fragment: dict
+    fragment: dict
+    seated: dict
+    changed: tuple
+    kept: frozenset | None = None
+
+
+def _pair(mol, product):
+    """Return the `_Pair` of `mol` and its `product`, which shares its atom order.
+
+    At each end a moving H is H-bonded to the heavy atom it is bonded to at the other: the reactant's relay H...Y, and
+    in the product the H...X it left, so each such acceptor has one lone pair less for a contact around it.
+    """
+    bonds = [
+        {
+            frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+            for b in m.GetBonds()
+            if b.GetBondType() != Chem.BondType.ZERO
+        }
+        for m in (mol, product)
+    ]
+    partners = [defaultdict(set), defaultdict(set)]
+    for side, found in enumerate(bonds):
+        for i, j in map(tuple, found):
+            partners[side][i].add(j)
+            partners[side][j].add(i)
+    hydrogens = (a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 1)
+    moving = frozenset(h for h in hydrogens if partners[0][h] != partners[1][h])
+    usage = [Counter(), Counter()]
+    relay = set()
+    for h in moving:
+        for side in (0, 1):
+            for acceptor in partners[1 - side][h] - partners[side][h]:
+                usage[side][acceptor] += 1
+                relay |= {frozenset((acceptor, donor)) for donor in partners[side][h]}
+    seated = {("atom", site): [max(usage[0][site], usage[1][site]), 0] for site in usage[0].keys() | usage[1].keys()}
+    changed = tuple((*sorted(b), side) for side in (0, 1) for b in sorted(bonds[side] - bonds[1 - side], key=sorted))
+    bonded = frozenset(bonds[0] | bonds[1] | relay)
+    return _Pair(
+        moving=moving,
+        bonded=bonded,
+        product_bonds=frozenset(bonds[1]),
+        reactant_fragment=frag_map(mol),
+        fragment=frag_map(product),
+        seated=seated,
+        changed=changed,
+    )
+
+
+def _kept_on_both(contact, pair, mol):
+    """Return whether both endpoints of `pair` can hold `contact`: its H stays, its sites stay valid on both sides.
+
+    An H the reaction moves is no contact's; a donor needs an ordinary H that stays; no contact repeats a bond of
+    either endpoint or a moving H's own H-bond, or crosses fragments on one side only; any sigma-hole apex bond stays
+    in the product; and the product keeps the contact as a valid candidate when `pair.kept` is supplied.
+    """
+    reference = () if contact.via is None else (contact.via,)
+    same_r = pair.reactant_fragment[contact.site_a[0]] == pair.reactant_fragment[contact.site_b[0]]
+    same_p = pair.fragment[contact.site_a[0]] == pair.fragment[contact.site_b[0]]
+    blocked = (
+        bool(pair.moving.intersection((*contact.site_a, *contact.site_b, *reference)))
+        or same_r != same_p
+        or any(frozenset((x, y)) in pair.bonded for x in (*contact.site_a, *reference) for y in contact.site_b)
+        or (contact.via is not None and frozenset((contact.site_a[0], contact.via)) not in pair.product_bonds)
+        or (pair.kept is not None and (contact.kind, contact.site_a, contact.site_b) not in pair.kept)
+    )
+    if blocked:
+        return False
+    if KINDS[contact.kind].via == "anchor" and contact.via is None:
+        return bool(set(_ordinary_hydrogens(mol, contact.site_a[0])) - pair.moving)
+    return True
+
+
+_PAIR_MARK = 3 * len(KINDS) + 1  # isotopes past every contact role, one per endpoint that alone has a bond
+
+
+def _symmetry_key(mol, contacts, changed=()):
     """Return the canonical SMILES of `mol`'s `flat_graph` with each contact drawn in as dummy atoms.
 
     Modes a graph symmetry maps onto each other share it, the drawn Lewis form aside: an H-bond to either O of a
-    carboxylate is one mode.
+    carboxylate is one mode. `changed` bonds, ``(i, j, side)``, the bonds of a reaction's pair that only the reactant
+    (side 0) or only the product (side 1) has, are drawn in too, so atoms alike in `mol` but not in the pair differ.
     """
     rw = Chem.RWMol(flat_graph(mol))
     for atom in rw.GetAtoms():
         atom.SetAtomMapNum(0)
+    for i, j, side in changed:
+        dummy = rw.AddAtom(Chem.Atom(0))
+        rw.GetAtomWithIdx(dummy).SetIsotope(_PAIR_MARK + side)
+        rw.AddBond(dummy, i, Chem.BondType.SINGLE)
+        rw.AddBond(dummy, j, Chem.BondType.SINGLE)
     for c in contacts:
         role = 3 * list(KINDS).index(c.kind) + 1  # an isotope per kind and end: donor, acceptor, reference
         ends = []
@@ -505,43 +624,63 @@ def _symmetry_key(mol, contacts):
     return Chem.MolToSmiles(rw)
 
 
-def auto_binding_modes(work, kinds=_AUTO_KINDS):
-    """Return up to `_MAX_MODES` binding modes on `work`, best first, as ``{label: (Contact, ...)}``.
-
-    Anchors are matched to acceptors first, up to `_ACCEPTOR_CAP` each, and reciprocal directions split; auxiliary
-    contacts then join a grip, and with no anchor each auxiliary is its own mode. Modes rank by `_mode_score`.
-    ``embed(contacts='auto')`` embeds each, and ``embed(contacts=mode)`` one.
-    """
-    cands = _construction_contacts(work, kinds)
-    anchors = [c for c in cands if c.kind in _ANCHOR_KINDS]
-    aux = sorted((c for c in cands if c.kind not in _ANCHOR_KINDS), key=lambda c: -_STRENGTH.get(c.kind, 0))
+def _collect_pool(pool, caps, seated, work, changed, unique):
+    """Enumerate maximal grips from `pool`, resolve reciprocals, and record symmetry-distinct modes into `unique`."""
     by_near = {}
-    for c in anchors:
+    for c in pool:
         by_near.setdefault(_donor_key(c), []).append(c)
-    skeletons = _maximal_assignments(list(by_near.items())) if anchors else [[c] for c in aux]
-    unique: dict[str, list[Contact]] = {}
-    for skeleton in skeletons:
+    for skeleton in _maximal_assignments(list(by_near.items()), caps, seated) if by_near else ():
         for choice in _resolve_reciprocal(skeleton):
             if choice:
-                unique.setdefault(_symmetry_key(work, choice), choice)
+                unique.setdefault(_symmetry_key(work, choice, changed), choice)
+
+
+def _cooperative_pool(cands, *, explicit_kinds=False):
+    """Return contacts eligible for a joint mixed-kind grip: HB+XB in auto, or requested kinds except bare IONIC."""
+    allowed = {c.kind for c in cands} - {"IONIC"} if explicit_kinds else _COOPERATIVE_KINDS
+    return [c for c in cands if c.kind in allowed]
+
+
+def auto_binding_modes(work, kinds=_AUTO_KINDS, *, pair=None, max_modes=MAX_MODES, explicit_kinds=False):
+    """Return up to `max_modes` binding modes on `work` (all when None), best first, as ``{label: mode}``.
+
+    Each active kind builds its own maximal donor-to-acceptor grips (bent contacts up to acceptor capacity, sigma holes
+    up to free lone pairs), and strong directional kinds (or explicitly requested kinds) also build joint mixed-kind
+    grips. Modes split reciprocals, deduplicate by symmetry and rank by `_mode_score`. For a reaction's `pair` every
+    contact is one both endpoints keep (`_kept_on_both`), acceptors start with the lone pairs its relay takes, and
+    symmetry is judged on both endpoints.
+    """
+    validate_max_modes(max_modes)
+    cands = [c for c in _construction_contacts(work, kinds) if pair is None or _kept_on_both(c, pair, work)]
+    caps = {acc: _acceptor_caps(work, acc) for acc in {_acc_key(c) for c in cands}}
+    seated, changed = (None, ()) if pair is None else (pair.seated, pair.changed)
+    unique: dict[str, list[Contact]] = {}
+    active = []
+    for kind in dict.fromkeys(kinds):
+        subset = [c for c in cands if c.kind == kind]
+        if subset:
+            active.append(kind)
+            _collect_pool(subset, caps, seated, work, changed, unique)
+    if len(active) > 1:
+        joint = _cooperative_pool(cands, explicit_kinds=explicit_kinds)
+        if len({c.kind for c in joint}) > 1:
+            _collect_pool(joint, caps, seated, work, changed, unique)
     ranked = sorted(unique.values(), key=partial(_mode_score, work), reverse=True)
-
-    modes = {}
-    for sk in ranked[:_MAX_MODES]:
-        mode = tuple(_augment_with_aux(list(sk), aux, work) if anchors else sk)
-        modes[_mode_label(work, mode)] = mode
-    return modes
+    kept = ranked if max_modes is None else ranked[:max_modes]
+    return {_mode_label(work, mode): tuple(mode) for mode in kept}
 
 
-def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1):
+def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1, max_modes=MAX_MODES):
     """Return labelled tuples of non-covalent contacts of `mol`, to pass to ``embed(contacts=)``.
 
     ``observed=True`` reads conformer `conf_id` without moving it, and ``modes=False`` lists the candidates; both give
     one-contact tuples. Otherwise the result is the inter-fragment binding modes, read on the first conformer or a
-    probe. `kinds` selects `KINDS` rows: directional and ionic kinds for modes by default, every row otherwise.
-    Hydrogens are added on a copy, heavy-atom indices kept. Pass the whole result to embed every mode, or one value.
+    probe, at most `max_modes` (all when None), best first. `kinds` selects `KINDS` rows: directional and ionic kinds
+    for modes by default, every row otherwise. Hydrogens are added on a copy, heavy-atom indices kept. Pass the whole
+    result to embed every mode, or one value.
     """
     mol = require_mol(mol, "rx.contacts", geometry=observed)
+    validate_max_modes(max_modes)
     chosen = tuple(KINDS) if kinds is None else tuple(kinds)
     if unknown := [name for name in chosen if name not in KINDS]:
         raise ValueError(f"unknown contact kind(s) {unknown}; choose from {list(KINDS)}")
@@ -550,18 +689,30 @@ def contacts(mol, *, modes=True, kinds=None, observed=False, conf_id=-1):
     mol = Chem.AddHs(mol, addCoords=bool(mol.GetNumConformers()))
     work = _rough(mol)
     if modes:
-        return auto_binding_modes(work, kinds=_AUTO_KINDS if kinds is None else chosen)
+        return auto_binding_modes(
+            work,
+            kinds=_AUTO_KINDS if kinds is None else chosen,
+            max_modes=max_modes,
+            explicit_kinds=kinds is not None,
+        )
     return {_label(work, contact): (contact,) for contact in candidate_contacts(work, chosen)}
 
 
 def parse_contacts(contacts):
-    """Return a ``contacts=`` request parsed once: None, 'auto', 'input', one mode, or ``{label: mode}`` modes.
+    """Return a ``contacts=`` request parsed once: None, 'auto', kind names, 'input', one mode, or ``{label: mode}``.
 
     A mode is one `Contact` or a sequence of them, held together; each must be of a kind with a hold. The labelled
-    modes `rx.contacts` returns, or any subset of them, give one result per mode, as 'auto' does.
+    modes `rx.contacts` returns, or any subset of them, give one result per mode, as 'auto' does. `KINDS` names, such
+    as ``("HB",)``, ask for 'auto' built from those kinds only.
     """
     if contacts is None or (isinstance(contacts, str) and contacts in ("auto", "input")):
         return contacts
+    if isinstance(contacts, (tuple, list)) and contacts and all(isinstance(name, str) for name in contacts):
+        if unknown := [name for name in contacts if name not in KINDS]:
+            raise ValueError(f"contacts= names unknown contact kind(s) {unknown}; choose from {list(KINDS)}")
+        if unheld := [name for name in contacts if name not in _HOLDABLE_KINDS]:
+            raise ValueError(f"contacts= cannot hold kind(s) {unheld}; choose from {list(_HOLDABLE_KINDS)}")
+        return tuple(contacts)
     if isinstance(contacts, dict):
         if not all(isinstance(label, str) for label in contacts):
             raise TypeError(
@@ -576,7 +727,7 @@ def _held_mode(mode):
     """Return one ``contacts=`` mode as a tuple of Contacts, refusing anything else or a kind with no hold."""
     held = (mode,) if isinstance(mode, (Contact, dict, str)) else tuple(mode)
     if not all(isinstance(c, Contact) for c in held):
-        raise TypeError("contacts= takes 'auto', 'input', or rx.contacts' modes or one of them")
+        raise TypeError("contacts= takes 'auto', 'input', kind names, or rx.contacts' modes or one of them")
     rows = [(c, KINDS.get(c.kind)) for c in held]
     if unheld := sorted(
         {
@@ -591,18 +742,31 @@ def _held_mode(mode):
     ):
         raise ValueError(
             f"contacts= cannot hold this {'/'.join(unheld)} contact; it holds a Contact as rx.contacts gives it, of "
-            f"a kind in {[k for k, v in KINDS.items() if v.window or v.height]}"
+            f"a kind in {list(_HOLDABLE_KINDS)}"
         )
     return held
 
 
-def contact_modes(disc, contacts):
+def automatic(contacts):
+    """Return the kinds a parsed ``contacts=`` builds its modes from, 'auto' or kind names, else None."""
+    if contacts == "auto":
+        return _AUTO_KINDS
+    if isinstance(contacts, tuple) and contacts and all(isinstance(name, str) for name in contacts):
+        return contacts
+    return None
+
+
+def contact_modes(disc, contacts, *, product=None, max_modes=MAX_MODES):
     """Return ``{mode label: terms}`` for `disc` under a parsed ``contacts=``.
 
     'input' gives the one mode of the directional and ionic contacts (`_AUTO_KINDS`) between fragments that the first
-    conformer makes, and names the pi contacts it leaves; 'auto' gives every `auto_binding_modes` mode, given modes
-    each under its label, one given mode under the label its contacts write, and none one mode labelled None.
+    conformer makes, and names the pi contacts it leaves; 'auto' or kind names give up to `max_modes`
+    `auto_binding_modes` modes, given modes each under its label, one given mode under the label its contacts write,
+    and none one mode labelled None. With a reaction's `product`, in `disc`'s atom order, the automatic modes are the
+    pair's (`_pair`): contacts both endpoints keep beside the reaction, its moving hydrogens never allocated, then the
+    pair with no contact as the last mode, labelled None.
     """
+    validate_max_modes(max_modes)
     if contacts == "input":
         if not disc.GetNumConformers():
             raise ValueError("contacts='input' holds the contacts an input geometry makes; pass an .xyz or use 'auto'")
@@ -616,13 +780,16 @@ def contact_modes(disc, contacts):
         return {_mode_label(disc, mode): contact_terms(mode, disc)} if mode else {None: None}
     if isinstance(contacts, dict):
         return {label: contact_terms(mode, disc) for label, mode in contacts.items()} or {None: None}
-    if isinstance(contacts, tuple):
-        return {_mode_label(disc, contacts): contact_terms(contacts, disc)}
-    if contacts is None:
-        return {None: None}
+    if (kinds := automatic(contacts)) is None:
+        return {None: None} if contacts is None else {_mode_label(disc, contacts): contact_terms(contacts, disc)}
+    pair = None if product is None else _pair(disc, product)
     try:
         work = _rough(disc)
-        modes = auto_binding_modes(work)
+        if pair is not None:
+            product_work = _rough(product)
+            kept = frozenset((c.kind, c.site_a, c.site_b) for c in _construction_contacts(product_work, kinds))
+            pair = replace(pair, kept=kept)
+        modes = auto_binding_modes(work, kinds, pair=pair, max_modes=max_modes, explicit_kinds=contacts != "auto")
     except (RuntimeError, ValueError, nx.NetworkXException) as err:  # RDKit's probe embed and the contact reading
         raise ValueError(
             f"contacts='auto' found no binding modes ({type(err).__name__}: {err}); give a geometry or contacts= "
@@ -632,23 +799,25 @@ def contact_modes(disc, contacts):
         logger.info("contacts='auto': no inter-fragment NCI binding mode detected -> plain embed")
         return {None: None}
     logger.info("contacts='auto': %d binding modes", len(modes))
-    return {label: contact_terms(mode, work) for label, mode in modes.items()}
+    blocked = frozenset() if pair is None else pair.moving
+    found = {label: contact_terms(mode, work, blocked) for label, mode in modes.items()}
+    return found if pair is None else {**found, None: None}
 
 
-def contact_terms(contacts, mol):
+def contact_terms(contacts, mol, blocked=frozenset()):
     """Return the windows that hold `contacts` on `mol` as one ``{key: window}`` dict, or None.
 
-    Explicit H references are reserved first; each other request takes its donor's first free ordinary H, identical
-    requests spending one. An atom contact is held as the anchor-acceptor `window` plus, for a directional row, the
-    `orient` angle; a ring contact as one distance per ring atom that holds the anchor at its `height` over the
-    centroid, with radii from the conformer or a probe. Each height, and each window but HB's, ends at xyzgraph's cutoff
-    for that candidate, past which it is never detected (an HB window holds H...A, and xyzgraph screens D...A);
-    relaxation can still move a contact out of detection.
+    Explicit H references and `blocked` hydrogens are reserved first; each other request takes its donor's first free
+    ordinary H, identical requests spending one. An atom contact is held as the anchor-acceptor `window` plus, for a
+    directional row, the `orient` angle; a ring contact as one distance per ring atom that holds the anchor at its
+    `height` over the centroid, with radii from the conformer or a probe. Each height, and each window but HB's, ends
+    at xyzgraph's cutoff for that candidate, past which it is never detected (an HB window holds H...A, and xyzgraph
+    screens D...A); relaxation can still move a contact out of detection.
     """
     from xyzgraph.nci import NCICandidate
 
     contacts = tuple(dict.fromkeys(contacts))
-    reserved = {c.via for c in contacts if KINDS[c.kind].via == "anchor" and c.via is not None}
+    reserved = set(blocked) | {c.via for c in contacts if KINDS[c.kind].via == "anchor" and c.via is not None}
     work = _rough(mol)
     nci, pos = analyzer(work), work.GetConformer().GetPositions()
     terms = {}

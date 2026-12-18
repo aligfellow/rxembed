@@ -41,7 +41,7 @@ from rxembed.identity.species import graph_with_stereo, retold_centres
 from rxembed.identity.stereoisomers import StereoRequest, require_absolute_stereo
 from rxembed.metal.centres import canonical_metal_graph
 from rxembed.perception.changes import stereo_filter
-from rxembed.perception.contacts import contact_modes, parse_contacts
+from rxembed.perception.contacts import MAX_MODES, automatic, contact_modes, parse_contacts, validate_max_modes
 from rxembed.stereo import kept_stereo, without_stale_point_tags
 from rxembed.utils import require_mol
 
@@ -207,6 +207,7 @@ def embed(
     params=None,
     trajectory=False,
     max_iters=MAX_ITERS,
+    max_modes=MAX_MODES,
 ):
     """Embed conformers of one species, or of each species in a sequence.
 
@@ -226,6 +227,7 @@ def embed(
     ``threads`` set RDKit's sampling, even when `params` wraps a native RDKit object.
     """
     _validate_relax(max_iters, trajectory, n)
+    validate_max_modes(max_modes)
     request, sampling, parsed = (
         StereoRequest.parse(stereo, one_species=True),
         resolve_sampling(params, seed, threads),
@@ -242,7 +244,7 @@ def embed(
         try:
             pins = resolve_core(mol, fix=fix, constrain=constrain)
             species = read_species(mol, request.on(mol), pins=pins)
-            modes = contact_modes(graph_with_stereo(species), parsed)
+            modes = contact_modes(graph_with_stereo(species), parsed, max_modes=max_modes)
             chirality = stereo_filter(mol, request.on(mol))
             lone = len(modes) == 1
             kept, failed = [], []
@@ -275,7 +277,7 @@ def embed(
         out.extend(kept)
         errors.extend(failed)  # logged where they failed
     _raise_unless_built(out, errors, "species could be built")
-    return EnsembleSet(out, errors) if sequence or parsed == "auto" or isinstance(parsed, dict) else out[0]
+    return EnsembleSet(out, errors) if sequence or automatic(parsed) or isinstance(parsed, dict) else out[0]
 
 
 def minimize(source, *, fix=None, constrain=None, max_iters=MAX_ITERS):
@@ -308,6 +310,7 @@ def coembed(
     threads=None,
     params=None,
     coembed_params=None,
+    max_modes=MAX_MODES,
 ):
     """Co-embed a reaction's reactant and product as paired conformers in one frame; return a `Coembedded`.
 
@@ -338,6 +341,7 @@ def coembed(
         reactant_mol, product_mol = best.reactant.mol, best.product.mol
     """
     sampling, contacts = resolve_sampling(params, seed, threads), parse_contacts(contacts)
+    validate_max_modes(max_modes)
     request = StereoRequest.parse(stereo, one_species=True)
     tuning = CoEmbedParams() if coembed_params is None else coembed_params
     if n is not None and (not is_index(n) or n <= 0):
@@ -349,7 +353,7 @@ def coembed(
     reading = request if request.given is not None else StereoRequest.parse("free")
     sides = least_motion(*(read_species(mol, reading.on(mol)) for mol in mols))
     atoms = reaction_atoms(sides[0], sides[1], spectator_atoms, react_atoms)
-    modes = contact_modes(mols[0], contacts)
+    modes = contact_modes(mols[0], contacts, product=mols[1], max_modes=max_modes)
     for terms in modes.values():  # both endpoints share the reactant's atom order; resolve_core checks constrain
         if terms and not all(is_index(atom) and 0 <= atom < mols[0].GetNumAtoms() for key in terms for atom in key):
             raise ValueError("coembed geometry terms need atom-index keys of the reactant's atoms")
@@ -417,7 +421,7 @@ def coembed(
             )
         results.append(result)
     _raise_unless_built(results, errors, "contact modes could be co-embedded", lone=lone)
-    return CoembeddedSet(results, errors) if contacts == "auto" or isinstance(contacts, dict) else results[0]
+    return CoembeddedSet(results, errors) if automatic(contacts) or isinstance(contacts, dict) else results[0]
 
 
 def _endpoints(reactant, product):
