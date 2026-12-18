@@ -380,9 +380,10 @@ def possible_species(mol, request):
             shown = all(compared(specification, conf).agrees for conf in species.mol.GetConformers())
             agreed.append(species if shown else without_conformers(species))
         return agreed
-    return (
-        kept if one else [without_conformers(species) for species in kept]
-    )  # an enumerated species carries no conformer
+    if one:
+        return kept
+    stripped = {}
+    return [without_conformers(species, stripped) for species in kept]  # an enumerated species carries no conformer
 
 
 def fill_unspecified_from_3d(mol):

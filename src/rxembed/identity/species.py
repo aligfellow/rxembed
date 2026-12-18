@@ -694,6 +694,13 @@ def matches(species, keys):
     )
 
 
-def without_conformers(species):
-    """Return `species` with its Mol carrying no conformer."""
-    return replace(species, mol=with_conformers(species.mol, species.mol, ()))
+def without_conformers(species, stripped=None):
+    """Return `species` with its Mol carrying no conformer, caching stripped Mols in `stripped` when given."""
+    if not species.mol.GetNumConformers():
+        return species
+    if stripped is None:
+        return replace(species, mol=with_conformers(species.mol, species.mol, ()))
+    key = id(species.mol)
+    if key not in stripped:
+        stripped[key] = with_conformers(species.mol, species.mol, ())
+    return replace(species, mol=stripped[key])

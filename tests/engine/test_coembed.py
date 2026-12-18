@@ -122,6 +122,49 @@ def test_least_motion_relabels_only_within_a_stereoisomer():
     assert relabelled == {name: list(map(_stereoisomer, sides)) for name, sides in rows.items()}
 
 
+def test_follow_prepares_only_best_shape_candidates_and_skips_worse_bridge_checks(monkeypatch):
+    """Following a bridged dimer prepares only best-shape candidates and avoids checking worse bridge labellings."""
+    from rxembed.engine import coembed as coembed_mod
+    from rxembed.engine.seeding import prepare
+    from rxembed.geometry.constraints import resolve_core
+    from rxembed.metal.sphere import LigandFacts
+
+    pd2 = "[Cl-:1]->[Pd+2:2]1(<-[Cl-:3])<-[Cl-:4]->[Pd+2:5](<-[Cl-:6])(<-[Cl-:7])<-[Cl-:8]->1.[NH3:9]"
+    pd2_add = "[Cl-:1]->[Pd+2:2]1(<-[Cl-:3])(<-[NH3:9])<-[Cl-:4]->[Pd+2:5](<-[Cl-:6])(<-[Cl-:7])<-[Cl-:8]->1"
+    reference = rx.isomers(pd2)[0]
+    calls = {"prepare": 0, "notes": 0}
+    orig_prepare = coembed_mod.prepare
+    orig_notes = coembed_mod.canonical_notes
+
+    def count_prepare(*args, **kwargs):
+        calls["prepare"] += 1
+        return orig_prepare(*args, **kwargs)
+
+    def count_notes(*args, **kwargs):
+        calls["notes"] += 1
+        return orig_notes(*args, **kwargs)
+
+    monkeypatch.setattr(coembed_mod, "prepare", count_prepare)
+    monkeypatch.setattr(coembed_mod, "canonical_notes", count_notes)
+
+    found = rx.isomers(pd2_add, reference=reference)
+
+    assert len(found) == 6
+    assert list(found.scores) == sorted(found.scores)
+    assert found.scores[0][1] == 0
+    assert calls["prepare"] == 1 + len(found)
+    # Counting follow's own bridge checks alone: lazy early-exit stays far below brute-force distinct().
+    assert calls["notes"] <= 15
+
+    # Sharing LigandFacts into prepare() returns an independent Mol copy so seeding never aliases facts.mol.
+    species = read_species(found[0])
+    facts = LigandFacts(species.mol)
+    first = prepare(species, resolve_core(species.mol), facts=facts)
+    second = prepare(species, resolve_core(species.mol), facts=facts)
+    assert first.mol is not facts.mol
+    assert first.mol is not second.mol
+
+
 def test_refilled_pair_takes_the_id_it_replaces():
     """Pruning keeps one pair of the first shared seed, so the second comes from a refill round."""
     result = rx.coembed("C[C@H](Br)CC.[Cl-]", "[Br-].CC[C@H](Cl)C", n=2, seed=5, params=rx.EmbedParams(prune_rms=100))

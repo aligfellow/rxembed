@@ -23,11 +23,10 @@ from rxembed.engine.seeding import REPLACEMENT_FACTOR, prepare, seed_conformers,
 from rxembed.geometry.bounds import seed_bounds, seed_coordinates, seed_count
 from rxembed.geometry.constraints import Constraints, compose, resolve_core
 from rxembed.geometry.relax import Coupling, Endpoint, coupled_uff
-from rxembed.graph import frag_map, metal_indices
-from rxembed.identity.smiles_io import distinct
+from rxembed.graph import metal_indices
+from rxembed.identity.smiles_io import canonical_notes, species_rankings
 from rxembed.identity.species import retold_centres
 from rxembed.identity.stereoisomers import unassigned_centres
-from rxembed.metal.centres import donor_bonds
 from rxembed.metal.distances import bond_floors
 from rxembed.metal.polyhedra import VACANT, vertex_dirs
 from rxembed.metal.sphere import LigandFacts
@@ -552,7 +551,10 @@ def least_motion(left, right):
     sites against the other's (`site_motions`), then the least RMS shift of their slot directions, until neither
     improves; a tie keeps the given labelling.
     """
-    options = [_labellings(species) for species in (left, right)]
+    options = [
+        [centres for centres in trials if keeps(centres)]
+        for trials, keeps in (_labelling_trials(s) for s in (left, right))
+    ]
     told = {centres: retold_centres(left.mol, right.mol, centres) for centres in (left.centres, *options[0])}
     best = [left.centres, right.centres]
     score = _cost(told[best[0]], best[1])
@@ -571,17 +573,17 @@ def least_motion(left, right):
     )
 
 
-def _labellings(species):
-    """Return the centres of `species` and of each relabelling that keeps its stereoisomer; coordinates bind it.
+def _labelling_trials(species, facts=None, rankings_cache=None):
+    """Return per-centre relabellings of `species` and a predicate keeping only those in its stereoisomer.
 
     Each centre's symmetry owner permits only relabellings preserving the complete ligand-site graph; each slot keeps
     its face winding, as the canonical notes do (`smiles_io.arrangement_notes`). Where a ligand binds two centres, a
-    relabelling that moves its sites can name another species (`distinct`); moving only other ligands' sites cannot.
+    relabelling that moves its sites can name another species (`canonical_notes`); moving only other ligands' sites
+    cannot. Coordinates bind the labelling. Rankings and base notes are computed lazily only if a trial moves a bridge.
     """
     if species.mol.GetNumConformers():
-        return [species.centres]
-    facts = LigandFacts(species.mol)
-    graph = facts.mol
+        return [species.centres], lambda _centres: True
+    facts = LigandFacts(species.mol) if facts is None else facts
     per_state = []
     for state in species.centres:
         vertices, haptic, _winding, _donors = species.sites[state.atom]
@@ -597,24 +599,76 @@ def _labellings(species):
                 for assignment in symmetry.assignments(vertices)
             ]
         )
-    owner = frag_map(graph)
-    ligands = [ligand for ligand, _metal in {(owner[donor], metal) for donor, metal in donor_bonds(species.mol)}]
+    owner = facts.fragments
+    ligands = [ligand for ligand, _metal in {(owner[donor], metal) for donor, metal in facts.donor_bonds}]
     bridging = {ligand for ligand in ligands if ligands.count(ligand) > 1}
+    state_key = (id(species.mol), species.stereo.elements)
+    rankings = None
+    base = None
 
-    def moves_bridge(centres):
-        return any(
+    def keeps_isomer(centres):
+        nonlocal rankings, base
+        if not bridging or not any(
             owner[atom] in bridging
             for given, state in zip(species.centres, centres, strict=True)
             for site, other in zip(given.vertices, state.vertices, strict=True)
             if site != other
             for atom in (*site.atoms, *other.atoms)
-        )
+        ):
+            return True
+        if base is None:
+            if rankings_cache is not None and state_key in rankings_cache:
+                rankings = rankings_cache[state_key]
+            else:
+                rankings = species_rankings(species)
+                if rankings_cache is not None:
+                    rankings_cache[state_key] = rankings
+            base = canonical_notes(species, rankings, facts).rows
+        return canonical_notes(replace(species, centres=centres), rankings, facts).rows == base
 
-    return [
-        centres
-        for centres in itertools.product(*per_state)
-        if not moves_bridge(centres) or len(distinct([species, replace(species, centres=centres)])) == 1
-    ]
+    return list(itertools.product(*per_state)), keeps_isomer
+
+
+class _FollowCandidate(NamedTuple):
+    """Hold one candidate's least-motion labelling, shape fit and shared `LigandFacts` for `follow`."""
+
+    index: int
+    species: object
+    centres: tuple
+    moved: int
+    rms: float
+    shape: tuple[str, ...]
+    facts: LigandFacts
+
+
+def _best_shape_candidates(told, candidates):
+    """Return candidates whose shared-site rotation fits best, each paired with its least-motion labelling and facts.
+
+    Trials are checked in increasing motion order so the first relabelling that keeps the stereoisomer wins without
+    evaluating canonical notes on worse bridge relabellings.
+    """
+    facts_by_mol = {}
+    rankings_cache = {}
+    pre, fit = [], {}
+    for k, candidate in enumerate(candidates):
+        mol_id = id(candidate.mol)
+        if mol_id not in facts_by_mol:
+            facts_by_mol[mol_id] = LigandFacts(candidate.mol)
+        facts = facts_by_mol[mol_id]
+        trials, keeps_isomer = _labelling_trials(candidate, facts, rankings_cache)
+        ordered = sorted(((_cost(told, c), c) for c in trials), key=lambda row: row[0])
+        cost, centres = next(row for row in ordered if keeps_isomer(row[1]))
+        handed = {state.atom for state in centres if state.hand}
+        if any(mirror < proper - _SAME for metal, proper, mirror in _slot_fits(told, centres) if metal in handed):
+            continue
+        rms = round(cost[1], 6)
+        shape = tuple(state.geometry for state in centres)
+        fit[shape] = min(fit.get(shape, math.inf), rms)
+        pre.append(_FollowCandidate(k, candidate, centres, cost[0], rms, shape, facts))
+    if not pre:
+        return []
+    best = min(fit.values())
+    return [row for row in pre if fit[row.shape] <= best + _SAME]
 
 
 def _cost(left, right):
@@ -656,28 +710,24 @@ def follow(reference, candidates, sampling):
     so no candidate bends the ligands that stay into a shape another polyhedron holds them in. Symmetry makes equal
     scores exact.
     """
+    if not candidates:
+        return []
+    told = retold_centres(reference.mol, candidates[0].mol, reference.centres)
+    surviving = _best_shape_candidates(told, candidates)
+    if not surviving:
+        return []
     real, pins = reference.mol.GetNumAtoms(), resolve_core(reference.mol)
     held = prepare(reference, pins, params=sampling.params)
     lower, upper = _windows(held.mol, held.cons, sampling, real)
-    told = retold_centres(reference.mol, candidates[0].mol, reference.centres) if candidates else ()
+    changed = _bond_graphs((reference.mol, surviving[0].species.mol))[2]
     scored = []
-    for k, candidate in enumerate(candidates):
-        cost, centres = min(((_cost(told, c), c) for c in _labellings(candidate)), key=lambda row: row[0])
-        handed = {state.atom for state in centres if state.hand}
-        if any(mirror < proper - _SAME for metal, proper, mirror in _slot_fits(told, centres) if metal in handed):
-            continue
-        other = prepare(replace(candidate, centres=centres), pins, params=sampling.params)
+    for row in surviving:
+        other = prepare(replace(row.species, centres=row.centres), pins, params=sampling.params, facts=row.facts)
         other_lower, other_upper = _windows(other.mol, other.cons, sampling, real)
         conflict = np.clip(np.maximum(lower, other_lower) - np.minimum(upper, other_upper), 0, None)
-        changed = _bond_graphs((reference.mol, candidate.mol))[2]
-        score = round(float(sum(conflict[pair] for pair in changed)), 6), cost[0], round(cost[1], 6)
-        scored.append((score, k, candidate, tuple(state.geometry for state in centres)))
-    fit = {}
-    for score, _k, _candidate, shape in scored:
-        fit[shape] = min(fit.get(shape, math.inf), score[2])
-    best = min(fit.values(), default=0.0)
-    kept = sorted((row for row in scored if fit[row[3]] <= best + _SAME), key=lambda row: row[:2])
-    return [(score, candidate) for score, _k, candidate, _shape in kept]
+        score = round(float(sum(conflict[pair] for pair in changed)), 6), row.moved, row.rms
+        scored.append((score, row.index, row.species))
+    return [(score, species) for score, _k, species in sorted(scored, key=lambda row: row[:2])]
 
 
 def _windows(mol, cons, sampling, real):

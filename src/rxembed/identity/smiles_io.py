@@ -1358,13 +1358,18 @@ def written_seating(species, notes):
     return replace(species, centres=tuple(centres))
 
 
+def species_rankings(species):
+    """Return the atom-order rankings `species`' canonical notes compare under."""
+    graph = graph_with_stereo(species)
+    stereo = defined_stereo_label(graph, metal_indices(graph))
+    return own_rankings(symmetric_metals(graph), stereo, species)
+
+
 def distinct(built):
     """Return each species of `built` once, in order; they share one graph and ligand stereo."""
     if not built:
         return []
-    graph = graph_with_stereo(built[0])
-    stereo = defined_stereo_label(graph, metal_indices(graph))
-    rankings = own_rankings(symmetric_metals(graph), stereo, built[0])
+    rankings = species_rankings(built[0])
     facts = LigandFacts(built[0].mol)
     out = {}
     for species in built:

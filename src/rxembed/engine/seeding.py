@@ -284,13 +284,13 @@ def seeded(species, prepared, n, sampling, kind):
     return kind(seeds.mol, list(seeds.ids), prepared.cons, species=species, sampling=sampling)
 
 
-def prepare(species, pins, *, contacts=None, params=None):
+def prepare(species, pins, *, contacts=None, params=None, facts=None):
     """Return the working graph and constraints of `species` for embedding or relaxation.
 
     `species` has a polyhedron and full vertex seating for every bound metal, as `read_species` or enumeration give it.
     `pins` is the verb's ``fix`` and ``constrain``, resolved once. Each soft term in `contacts` is kept unless a
     structural term owns its degree of freedom, and the metal model is compiled again around the kept ones, so a dropped
-    contact changes no model preference.
+    contact changes no model preference. Callers preparing several arrangements of one graph may pass its `LigandFacts`.
     """
     if pinned := misplaced_pins(species, pins.graft):  # a graft off the specified vertices would replace it
         raise ValueError(
@@ -303,7 +303,8 @@ def prepare(species, pins, *, contacts=None, params=None):
             "or ask for that hand"
         )
     params = EmbedParams() if params is None else params
-    facts = LigandFacts(species.mol)
+    shared = facts is not None
+    facts = LigandFacts(species.mol) if facts is None else facts
     mol = facts.mol
     ions = ionic_contacts(mol)
     cons = compose(ions, compile_constraints(species, pins.cons, None, params=params, facts=facts))
@@ -314,7 +315,7 @@ def prepare(species, pins, *, contacts=None, params=None):
             cons = compose(ions, compile_constraints(species, pins.cons, active, params=params, facts=facts))
             active = retained_soft(cons, soft)
         cons = compose(cons, active)
-    return Prepared(mol=mol, cons=cons, graft=pins.graft)
+    return Prepared(mol=Chem.Mol(mol) if shared else mol, cons=cons, graft=pins.graft)
 
 
 def _pinned_otherwise(species, graft):
