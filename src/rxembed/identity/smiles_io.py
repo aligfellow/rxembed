@@ -339,7 +339,17 @@ class _StereoTargets:
             bond.SetStereo(Chem.BondStereo.STEREONONE)
             for adjacent in (*bond.GetBeginAtom().GetBonds(), *bond.GetEndAtom().GetBonds()):
                 adjacent.SetBondDir(Chem.BondDir.NONE)
-        match = graph.GetSubstructMatch(query, useChirality=True)
+        params = Chem.SubstructMatchParameters()
+        params.useChirality = True
+        params.maxMatches = 1
+        target = graph
+        if any(atom.GetAtomMapNum() for atom in self.mol.GetAtoms()):
+            target = Chem.Mol(graph)
+            for side in (query, target):
+                for atom in side.GetAtoms():
+                    atom.SetProp("_rxMap", str(atom.GetAtomMapNum()))
+            params.atomProperties = ["_rxMap"]
+        match = target.GetSubstructMatch(query, params)
         if len(match) != self.mol.GetNumAtoms():
             return None
         stereo = defined_stereo_label(graph, metal_indices(graph))
@@ -766,7 +776,7 @@ def write_cxsmiles(mol, species, symmetric):
     """
     if (written := write_organic(mol, cx=True)) is not None:
         return written
-    return _dative_cx(mol, species, symmetric).cx
+    return _dative_cx(mol, species, symmetric, atom_maps=any(a.GetAtomMapNum() for a in mol.GetAtoms())).cx
 
 
 def _append_cx(core, fields):
@@ -830,13 +840,13 @@ class _Written(NamedTuple):
     notes: CanonicalNotes | None
 
 
-def _dative_cx(graph, species, symmetric):
+def _dative_cx(graph, species, symmetric, *, atom_maps=False):
     """Return the dative CX SMILES of `species` on `graph`, with its centres' notes."""
     stereo = species.stereo
     core, at, bond_positions, _unwritable = write_dative(graph, stereo)
     fields, notes = [], None
     if bound_metals(graph) and species.centres:
-        facts = LigandFacts(species.mol)
+        facts = LigandFacts(species.mol, atom_maps=atom_maps)
         refuse_unordered_metals(species, symmetric, facts)
         notes = canonical_notes(species, symmetric_rankings(symmetric, stereo, at), facts)
         # atomNote, since RDKit reads, writes and draws it; RDKit sorts the block by atom index

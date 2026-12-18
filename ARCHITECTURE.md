@@ -27,7 +27,8 @@ a reaction (`engine/coembed`). With `reference=`, `rx.isomers` ranks its species
 co-embed's least motion (`engine/coembed.follow`), holding each metal whose bonds and coordination sites stay.
 `stereo.kept_stereo` fills eligible point and double-bond stereo; `identity/species.retold_centres` maps metal
 arrangements on the shared atom order. Each species or contact mode is built on its own, and a collection keeps
-the failures in `.errors`.
+the failures in `.errors`. The CX writer keeps mapped atoms in their specified relation to the coordination slots under
+proper rotations. Chemical identity ignores atom maps.
 
 The surrogate graph and the other derived views (stripped ligands, stereo caps) feed the numerical models and never
 become a second identity. Construction holds what the species specifies; reading a result describes its coordinates

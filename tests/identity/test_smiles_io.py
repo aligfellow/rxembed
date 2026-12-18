@@ -588,3 +588,32 @@ def test_metal_relative_stereo_requires_absolute_configurations():
         for describe in (rx.identity, rx.cxsmiles):
             with pytest.raises(ValueError, match="resolve enhanced stereo groups to absolute configurations"):
                 describe(mol)
+
+
+@pytest.mark.parametrize(
+    "drawing",
+    [
+        NOTED_BROMO_PD,
+        "[NH2]([C@H](C)CC)->[Pd+2](<-[Cl-])(<-[Cl-])<-[Br-] "
+        "|atomProp:0.atomNote.s0:5.atomNote.SPL:6.atomNote.s1:7.atomNote.s2:8.atomNote.s3|",
+    ],
+)
+def test_cxsmiles_preserves_the_coordination_seat_of_a_marked_equivalent_donor(drawing):
+    graph = rx.parse_smiles(drawing)
+    (metal,) = metal_indices(graph)
+    donors = [atom.GetIdx() for atom in graph.GetAtomWithIdx(metal).GetNeighbors()]
+    first, second = [idx for idx in donors if graph.GetAtomWithIdx(idx).GetSymbol() == "Cl"]
+    left, right = Chem.Mol(graph), Chem.Mol(graph)
+    left.GetAtomWithIdx(first).SetAtomMapNum(1)
+    right.GetAtomWithIdx(second).SetAtomMapNum(1)
+    left_wire, right_wire = rx.cxsmiles(left), rx.cxsmiles(right)
+    assert left_wire != right_wire
+    assert rx.identity(left).name == rx.identity(right).name
+    for marked, wire in ((left, left_wire), (right, right_wire)):
+        rotated = Chem.Mol(marked)
+        slots = {"s0": "s1", "s1": "s2", "s2": "s3", "s3": "s0"}
+        for donor in donors:
+            atom = rotated.GetAtomWithIdx(donor)
+            atom.SetProp("atomNote", slots[atom.GetProp("atomNote")])
+        reversed_atoms = Chem.RenumberAtoms(marked, list(reversed(range(marked.GetNumAtoms()))))
+        assert rx.cxsmiles(rotated) == rx.cxsmiles(reversed_atoms) == rx.cxsmiles(rx.parse_smiles(wire)) == wire

@@ -96,10 +96,10 @@ def _symmetry_graph(mol):
     return flat.GetMol()
 
 
-def _root_classes(mol, roots):
+def _root_classes(mol, roots, *, atom_maps=False):
     """Classify roots on a prepared symmetry graph."""
     try:
-        ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False, includeAtomMaps=False))
+        ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False, includeAtomMaps=atom_maps))
     except (RuntimeError, ValueError) as exc:
         raise ValueError("RDKit could not canonicalize coordination-site identity") from exc
     return {root: ranks[root] for root in roots}
@@ -112,7 +112,7 @@ def donor_classes(mol, donors):
     return {donor: classes[at[donor]] for donor in donors}
 
 
-def _site_graph(mol, sites, haptic, coordination):
+def _site_graph(mol, sites, haptic, coordination, *, atom_maps=False):
     """Rebase site atom sets onto the hydrogen-reduced ligand graph.
 
     Temporary zero bonds retain terminal and bridging donor roles on the stripped surrogate graph.
@@ -131,7 +131,7 @@ def _site_graph(mol, sites, haptic, coordination):
     work = rw.GetMol()
     apply_encoded_bond_stereo(work)
     # Complete the donor's stereo carriers before removing H and rebasing its point tag.
-    ranked, at = remove_routine_hydrogens(without_atom_maps(work), atoms)
+    ranked, at = remove_routine_hydrogens(work if atom_maps else without_atom_maps(work), atoms)
     return ranked, {site: tuple(at[atom] for atom in group) for site, group in site_atoms.items()}
 
 
@@ -143,10 +143,17 @@ class SiteSymmetry:
     stereo carriers intact; adding marker bonds can make a native atropisomer axis unreadable.
     """
 
-    def __init__(self, mol, sites, haptic=None, coordination=()):
+    def __init__(self, mol, sites, haptic=None, coordination=(), *, atom_maps=False):
         sites = tuple(site for site in sites if site is not VACANT)
         self._haptic = dict(haptic or {})
-        graph, self._atoms = _site_graph(mol, sites, self._haptic, coordination)
+        graph, self._atoms = _site_graph(mol, sites, self._haptic, coordination, atom_maps=atom_maps)
+        self._maps = {}
+        if atom_maps:
+            numbers = sorted({atom.GetAtomMapNum() for atom in graph.GetAtoms()} - {0})
+            colors = {number: place for place, number in enumerate(numbers, 1)}
+            self._maps = {
+                atom.GetIdx(): colors[atom.GetAtomMapNum()] for atom in graph.GetAtoms() if atom.GetAtomMapNum()
+            }
         ranking = Chem.Mol(graph)
         for bond in ranking.GetBonds():
             if bond.GetBondType() == Chem.BondType.ZERO:
@@ -174,7 +181,7 @@ class SiteSymmetry:
         Chem.FastFindRings(marked)
         # Native stereo ranks depend on raw E/Z references; the complete key retains their physical relation.
         clear_ez(marked)
-        classes = _root_classes(marked, markers.values())
+        classes = _root_classes(marked, markers.values(), atom_maps=bool(self._maps))
         return {site: (classes[marker],) for site, marker in markers.items()}
 
     def links(self, vertices):
@@ -194,7 +201,11 @@ class SiteSymmetry:
         positions = {site: v for v, site in enumerate(vertices) if site is not VACANT}
         labels = tuple(slots[positions[site]] + 1 for site in self._atoms)
         if labels not in self._keys:
-            maps = {atom: label for atoms, label in zip(self._atoms.values(), labels, strict=True) for atom in atoms}
+            stride = len(vertices) + 1
+            maps = {atom: mark * stride for atom, mark in self._maps.items()}
+            for atoms, label in zip(self._atoms.values(), labels, strict=True):
+                for atom in atoms:
+                    maps[atom] = maps.get(atom, 0) + label
             self._keys[labels] = canonical_cx_key(self._graph, maps, self._bonds)
         return self._keys[labels]
 

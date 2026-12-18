@@ -175,6 +175,7 @@ class LigandFacts:
 
     graph: Chem.Mol
     memo: dict = field(default_factory=dict)
+    atom_maps: bool = False
 
     @cached_property
     def mol(self):
@@ -201,7 +202,7 @@ class LigandFacts:
         signature = tuple((site, tuple(sorted(haptic.get(site, (site,))))) for site in sites)
         key = ("symmetry", signature)
         if key not in self.memo:
-            self.memo[key] = SiteSymmetry(self.mol, sites, haptic, self.roles)
+            self.memo[key] = SiteSymmetry(self.mol, sites, haptic, self.roles, atom_maps=self.atom_maps)
         return self.memo[key]
 
     def centre(self, metal):
