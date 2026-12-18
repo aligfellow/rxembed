@@ -266,3 +266,14 @@ def test_rejected_pair_returns_to_its_prepared_geometry():
             result = rx.coembed(*sides, n=1, seed=seed, coembed_params=params)
             reasons = [record["stopping_reason"] for record in result.joint_results.values()]
             assert reasons == ["validation_adjusted"], name
+
+
+def test_coembed_seeds_a_metal_eta2_alkyne_reaction_on_the_union_graph():
+    """Restrained metals stay bondless on the union graph so an eta2-alkyne reaction embeds cleanly from union seeds."""
+    reactant = "[PH3:1]->[Pd:2]1(<-[PH3:3])(<-[PH3:4])<-[C:5]([CH3:6])#[C:7]->1[CH3:8]"
+    product = "[PH3:1]->[Pd:2](<-[PH3:3])<-[PH3:4].[CH3:6][C:5]#[C:7][CH3:8]"
+
+    result = rx.coembed(reactant, product, n=1, seed=1, threads=1)
+
+    assert len(result) == 1
+    assert {record["seed_method"] for record in result.joint_results.values()} == {"union"}

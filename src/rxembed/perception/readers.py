@@ -28,6 +28,7 @@ from rxembed.graph import (
     metal_indices,
 )
 from rxembed.metal.centres import reject_boron_cages
+from rxembed.metal.distances import S_BLOCK
 from rxembed.perception.xyz2mol_tmc import SEEDED_STRUCTURAL_CHARGES, TRANSITION_METALS_NUM, get_tmc_mol
 from rxembed.stereo import stereo_from_3d
 from rxembed.utils import remove_bond, require_mol, skeleton
@@ -201,10 +202,17 @@ def _from_xyzgraph(path, charge, quick=False):
                 f"xyzgraph {xyzgraph.__version__} gave edge {u}-{v} bond_order={order!r} under kekule=True; report "
                 "the geometry to xyzgraph"
             )
-        u_metal = rw.GetAtomWithIdx(idx[u]).GetAtomicNum() in COORDINATION_METALS
-        v_metal = rw.GetAtomWithIdx(idx[v]).GetAtomicNum() in COORDINATION_METALS
-        if u_metal != v_metal:
-            donor, metal = (v, u) if u_metal else (u, v)
+        u_z = rw.GetAtomWithIdx(idx[u]).GetAtomicNum()
+        v_z = rw.GetAtomWithIdx(idx[v]).GetAtomicNum()
+        u_coord, v_coord = u_z in COORDINATION_METALS, v_z in COORDINATION_METALS
+        u_sblock, v_sblock = u_z in S_BLOCK, v_z in S_BLOCK
+        if u_coord != v_coord:
+            donor, metal = (v, u) if u_coord else (u, v)
+            rw.AddBond(idx[donor], idx[metal], Chem.BondType.DATIVE)
+        elif not u_coord and u_sblock != v_sblock:
+            # xyzgraph assigns ionic donor charges ([Br-], [N-3], [c-]) on s-block metals too; covalent single bonds
+            # leave over-valent anionic donors RDKit's cleanup misses and rejects on SMILES round-trip.
+            donor, metal = (v, u) if u_sblock else (u, v)
             rw.AddBond(idx[donor], idx[metal], Chem.BondType.DATIVE)
         else:
             rw.AddBond(idx[u], idx[v], _KEKULE_ORDERS[order])
@@ -480,16 +488,15 @@ def _flatten_for_xyz2mol(mol):
         begin_metal = flat.GetAtomWithIdx(begin).GetAtomicNum() in TRANSITION_METALS_NUM
         end_metal = flat.GetAtomWithIdx(end).GetAtomicNum() in TRANSITION_METALS_NUM
         if begin_metal == end_metal:
+            bond.SetBondType(Chem.BondType.SINGLE)
+            bond.SetIsAromatic(False)
             continue
         donor, metal = (end, begin) if begin_metal else (begin, end)
         if bond.GetBondType() == Chem.BondType.DATIVE and begin == donor:
+            bond.SetIsAromatic(False)
             continue
         flat.RemoveBond(begin, end)
         flat.AddBond(donor, metal, Chem.BondType.DATIVE)
-    for bond in flat.GetBonds():
-        if bond.GetBondType() != Chem.BondType.DATIVE:
-            bond.SetBondType(Chem.BondType.SINGLE)
-            bond.SetIsAromatic(False)
     for atom in flat.GetAtoms():
         atom.SetIsAromatic(False)
         atom.SetNoImplicit(True)

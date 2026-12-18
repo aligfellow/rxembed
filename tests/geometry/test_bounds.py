@@ -327,3 +327,14 @@ def test_coordination_reach_projects_only_fixed_donor_angles():
 
     assert (soft[2, 0], soft[0, 2]) == (0.0, math.inf)
     assert 2.0 < fixed[2, 0] < fixed[0, 2] < 4.0
+
+
+def test_zero_order_contact_on_triple_bond_seeds_without_linear_conflict():
+    """A ZERO-order contact on a triple-bonded atom raises its degree past 2 and lowers linearity on retry."""
+    for smiles, edges in (("CC#CC.C", ((1, 4), (2, 4))), ("CC#N.O", ((1, 3),))):
+        rw = Chem.RWMol(_graph(smiles))
+        for a, b in edges:
+            rw.AddBond(a, b, Chem.BondType.ZERO)
+        mol = rw.GetMol()
+        mol.UpdatePropertyCache(strict=False)
+        assert bnd.seed_coordinates(mol, Constraints(), 1, bnd.Sampling(seed=1, threads=1)) == [0], smiles

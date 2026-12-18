@@ -533,3 +533,41 @@ def test_read_graph_reads_an_h_bond_to_a_lone_pair_as_a_contact():
     graph.AddBond(4, 0, Chem.BondType.SINGLE)
 
     assert rx.smiles(rx.read_graph(graph, 0)) == rx.smiles(rx.parse_smiles("O.O"))
+
+
+def test_read_xyz_writes_dative_bonds_for_s_block_ionic_complexes():
+    """S-block ionic donors such as [Br-]->[Mg+2] and [N-3]->[Na+] are dative so identity round-trips."""
+    mg_br2 = [("Mg", (0.0, 0.0, 0.0)), ("Br", (2.35, 0.0, 0.0)), ("Br", (-2.35, 0.0, 0.0))]
+    nb_n_na = [
+        ("Nb", (0.0, 0.0, 0.0)),
+        ("N", (1.75, 0.0, 0.0)),
+        ("Na", (3.95, 0.0, 0.0)),
+        ("Cl", (-0.8, 2.2, 0.0)),
+        ("Cl", (-0.8, -1.1, 1.9)),
+        ("Cl", (-0.8, -1.1, -1.9)),
+    ]
+    for name, atoms, metal in (("MgBr2", mg_br2, 0), ("NbCl3(N)Na", nb_n_na, 2)):
+        mol = rx.read_xyz(atoms, charge=0)
+        on_metal = [bond for bond in mol.GetBonds() if metal in (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())]
+        assert on_metal, name
+        assert all(bond.GetBondType() == Chem.BondType.DATIVE and bond.GetEndAtomIdx() == metal for bond in on_metal), (
+            name
+        )
+        cx = rx.cxsmiles(mol)
+        assert rx.identity(rx.parse_smiles(cx)) == rx.identity(mol), name
+
+
+def test_read_xyz_flattens_s_block_dative_bonds_for_xyz2mol():
+    """A TM + s-block heterobimetallic flattens non-TM dative bonds before xyz2mol ranks ligand orders."""
+    ti_cl_mg = [
+        ("Ti", (0.0, 0.0, 0.0)),
+        ("Cl", (2.3, 0.0, 0.0)),
+        ("Mg", (4.7, 0.0, 0.0)),
+        ("Cl", (7.0, 0.0, 0.0)),
+        ("Cl", (-0.8, 2.2, 0.0)),
+        ("Cl", (-0.8, -1.1, 1.9)),
+        ("Cl", (-0.8, -1.1, -1.9)),
+    ]
+    mol = rx.read_xyz(ti_cl_mg, charge=0, bond_orders="xyz2mol", fallback=False)
+    assert Chem.GetFormalCharge(mol) == 0
+    assert all(atom.GetNumRadicalElectrons() == 0 for atom in mol.GetAtoms())

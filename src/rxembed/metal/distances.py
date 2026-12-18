@@ -309,18 +309,20 @@ def bond_floors(mol, pairs):
     return Constraints(floors=floors)
 
 
-_ALKALI = frozenset({3, 11, 19, 37, 55, 87})  # Li, Na, K, Rb, Cs, Fr
+S_BLOCK = frozenset({3, 4, 11, 12, 19, 20, 37, 38, 55, 56, 87, 88})  # Li..Fr, Be..Ra
 _ION_CONTACT = (-0.2, 0.1)  # Å around the covalent radius sum; a relaxed ion rests on the upper wall
 
 
 def ionic_contacts(mol):
-    """Return `Constraints` holding each alkali ion within contact of its dative partners, as a bond-less atom."""
+    """Return `Constraints` holding each purely dative s-block ion within contact of its partners, bond-less."""
     distances, partners = {}, defaultdict(list)
     for bond in mol.GetBonds():
-        ions = [atom for atom in (bond.GetBeginAtom(), bond.GetEndAtom()) if atom.GetAtomicNum() in _ALKALI]
+        ions = [atom for atom in (bond.GetBeginAtom(), bond.GetEndAtom()) if atom.GetAtomicNum() in S_BLOCK]
         if bond.GetBondType() != Chem.BondType.DATIVE or len(ions) != 1:
             continue
         ion, partner = ions[0], bond.GetOtherAtom(ions[0])
+        if any(other.GetBondType() not in (Chem.BondType.DATIVE, Chem.BondType.ZERO) for other in ion.GetBonds()):
+            continue  # a mixed covalent+dative s-block centre (e.g. R-Mg(Br)<-THF) keeps its covalent bonds intact
         r_sum = _PT.GetRcovalent(ion.GetAtomicNum()) + _PT.GetRcovalent(partner.GetAtomicNum())
         add_distance(distances, partner.GetIdx(), ion.GetIdx(), r_sum + _ION_CONTACT[0], r_sum + _ION_CONTACT[1])
         partners[ion.GetIdx()].append(partner.GetIdx())

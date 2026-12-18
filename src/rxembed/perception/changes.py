@@ -124,7 +124,7 @@ def specified_like(mol, reference):
 def _in_window(mol, conf_id, pairs, cons):
     """Return the `pairs` of conformer `conf_id` inside their distance window, as the window gate reads it.
 
-    A pair's window is the one `cons` gives, else an alkali ion's contact, which the bond reader does not draw.
+    A pair's window is the one `cons` gives, else an s-block ion's contact, which the bond reader does not draw.
     """
     windows = {frozenset(key): window for key, window in ionic_contacts(mol).distances.items()}
     if cons is not None:

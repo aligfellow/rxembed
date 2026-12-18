@@ -31,7 +31,7 @@ from rxembed.metal.distances import bond_floors
 from rxembed.metal.polyhedra import VACANT, vertex_dirs
 from rxembed.metal.sphere import LigandFacts
 from rxembed.stereo import apply_point_stereo, stereo_from_3d
-from rxembed.utils import TETRAHEDRAL_TAGS, atom_label, dihedral_angle, with_conformers
+from rxembed.utils import TETRAHEDRAL_TAGS, atom_label, dihedral_angle, remove_bond, with_conformers
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -233,11 +233,23 @@ def _bond_graphs(mols):
 
 
 def _union_graph(endpoints, left, right, changed):
-    """Build the union graph, changing bonds at ZERO order, clearing only changed aromatic and local stereo state."""
+    """Build the union graph, changing ligand bonds at ZERO order and keeping restrained metals bondless.
+
+    Restrained metals are already held by the union bounds matrix and CPCI; re-adding dative or ZERO bonds onto a
+    bondless surrogate metal makes a hypervalent carbon that breaks native linearity and planarity on donors such as
+    eta2-alkynes.
+    """
+    metals = endpoints[0].cons.metals | endpoints[1].cons.metals
+    ligand_left = {edge: value for edge, value in left.items() if not metals.intersection(edge)}
+    ligand_right = {edge: value for edge, value in right.items() if not metals.intersection(edge)}
+    ligand_changed = {edge for edge in changed if not metals.intersection(edge)}
     union = Chem.RWMol(endpoints[0]._mol)
     union.RemoveAllConformers()
-    aromatic = {edge for edge, (kind, _direction) in left.items() if kind == Chem.BondType.AROMATIC}
-    affected = set(itertools.chain.from_iterable(changed & aromatic))
+    for metal in metals:
+        for neighbour in [atom.GetIdx() for atom in union.GetAtomWithIdx(metal).GetNeighbors()]:
+            remove_bond(union, metal, neighbour)
+    aromatic = {edge for edge, (kind, _direction) in ligand_left.items() if kind == Chem.BondType.AROMATIC}
+    affected = set(itertools.chain.from_iterable(ligand_changed & aromatic))
     if affected:
         pending = set(affected)
         while pending:
@@ -252,19 +264,21 @@ def _union_graph(endpoints, left, right, changed):
             bond.SetIsAromatic(False)
         for atom in affected:
             union.GetAtomWithIdx(atom).SetIsAromatic(False)
-    for edge, (kind, direction) in left.items():
+    for edge, (kind, direction) in ligand_left.items():
         if union.GetBondBetweenAtoms(*edge) is None:
             union.AddBond(int(direction[0]), int(direction[1]), kind)
-    for edge in right.keys() - left.keys():
+    for edge in ligand_right.keys() - ligand_left.keys():
         union.AddBond(int(edge[0]), int(edge[1]), Chem.BondType.ZERO)
-    for edge in changed:
+    for edge in ligand_changed:
         bond = union.GetBondBetweenAtoms(*edge)
         bond.SetBondType(Chem.BondType.ZERO)
         bond.SetIsAromatic(False)
         bond.SetStereo(Chem.BondStereo.STEREONONE)
-    for atom in set(itertools.chain.from_iterable(changed)):
-        union.GetAtomWithIdx(atom).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-        union.GetAtomWithIdx(atom).SetHybridization(Chem.HybridizationType.UNSPECIFIED)
+    for idx in set(itertools.chain.from_iterable(ligand_changed)):
+        atom = union.GetAtomWithIdx(idx)
+        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        if not atom.GetIsAromatic():
+            atom.SetHybridization(Chem.HybridizationType.UNSPECIFIED)
     union = union.GetMol()
     union.UpdatePropertyCache(strict=False)
     Chem.GetSymmSSSR(union)

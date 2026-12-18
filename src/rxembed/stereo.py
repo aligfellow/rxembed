@@ -24,6 +24,7 @@ from rxembed.utils import (
     remove_bond,
     skeleton,
     tetrahedral_perception,
+    without_atom_maps,
     without_zero_bonds,
 )
 
@@ -338,19 +339,22 @@ def apply_point_stereo(mol, stereo, centers):
             continue
         atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
         atom.ClearProp("_CIPCode")
-        Chem.AssignCIPLabels(mol, atomsToLabel=[idx])
-        actual = atom.GetPropsAsDict().get("_CIPCode")
+        # RDKit's CIP labeller kekulizes through canonical ranks that read atom maps, which can flip an aromatic
+        # ligand's priority; label a map-free copy so atom maps never change chemical configuration.
+        probe = Chem.Mol(without_atom_maps(mol))
+        Chem.AssignCIPLabels(probe, atomsToLabel=[idx])
+        actual = probe.GetAtomWithIdx(idx).GetPropsAsDict().get("_CIPCode")
         if actual not in _POINT_CIP:
             raise ValueError(f"could not apply {wanted} ligand stereo at atom {idx} on the coordinated graph")
         if actual != wanted:
             atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
-        atom.ClearProp("_CIPCode")
 
 
 def bond_stereo_code(mol, bond_index):
     """Return a double bond's CIP E/Z code, independent of its traversal-relative cis/trans tag."""
-    probe = Chem.Mol(mol)
+    probe = Chem.Mol(without_atom_maps(mol))
     bond = probe.GetBondWithIdx(bond_index)
+    bond.ClearProp("_CIPCode")
     try:
         Chem.AssignCIPLabels(probe, bondsToLabel=[bond_index])
     except (RuntimeError, ValueError):
@@ -475,7 +479,7 @@ def _point_cip_codes(mol, centers):
         cached = _CIP_CACHE.get(key)
         if cached is not None:
             return dict(cached)
-    probe = Chem.Mol(without_zero_bonds(mol))
+    probe = Chem.Mol(without_atom_maps(without_zero_bonds(mol)))
     for idx in centers:
         atom = probe.GetAtomWithIdx(idx)
         atom.ClearProp("_CIPCode")
@@ -735,7 +739,8 @@ def _cage_fixed_nitrogens(free, centres):
         for partner, arms, ends in partners[:1]:
             if free.GetAtomWithIdx(partner).GetDegree() != 3:  # noqa: PLR2004  the ends must be its only carriers
                 continue
-            cage, mirror = Chem.Mol(free), Chem.Mol(free)
+            unmapped = without_atom_maps(free)
+            cage, mirror = Chem.Mol(unmapped), Chem.Mol(unmapped)
             for graph, tag in (
                 (cage, Chem.ChiralType.CHI_TETRAHEDRAL_CW),
                 (mirror, Chem.ChiralType.CHI_TETRAHEDRAL_CCW),
@@ -903,8 +908,9 @@ def _axis_tags(mol):
 
 def atrop_code(mol, bond):
     """Return RDKit's sequence-rule descriptor for one assigned atropisomer bond."""
-    Chem.AssignCIPLabels(mol, bondsToLabel=[bond.GetIdx()])
-    return bond.GetPropsAsDict().get("_CIPCode")
+    probe = Chem.Mol(without_atom_maps(mol))
+    Chem.AssignCIPLabels(probe, bondsToLabel=[bond.GetIdx()])
+    return probe.GetBondWithIdx(bond.GetIdx()).GetPropsAsDict().get("_CIPCode")
 
 
 def atrop_tagged(mol, pair, code):
@@ -1180,7 +1186,7 @@ class StereoGraph:
         """Return native CIP codes for assigned double bonds, retaining their metal references through the caps."""
         if not any(bond.GetStereo() in EZ_RELATION for bond in self.mol.GetBonds()):
             return {}
-        ranking = _caps_as_metals(self.work, self.caps)
+        ranking = without_atom_maps(_caps_as_metals(self.work, self.caps))
         selected = [bond for bond in ranking.GetBonds() if bond.GetStereo() in EZ_RELATION]
         for bond in selected:
             bond.ClearProp("_CIPCode")
@@ -1488,7 +1494,7 @@ def _cumulene_terminal_controls(work, component, potential_double):
 
 def _potential_ez_signature(work, pair):
     """Return the resonance-sensitive graph signature of one potential E/Z element."""
-    probe = Chem.Mol(work)
+    probe = Chem.Mol(without_atom_maps(work))
     Chem.RemoveStereochemistry(probe)
     bond = probe.GetBondBetweenAtoms(*pair)
     if bond is None or bond.GetBondType() != Chem.BondType.DOUBLE:

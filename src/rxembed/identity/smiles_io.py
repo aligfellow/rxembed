@@ -251,7 +251,7 @@ class _StereoTargets:
     wanted: dict  # atom -> R/S/r/s or CW/CCW
     wanted_bonds: dict  # frozenset atom pair -> E/Z
     tags: dict  # wanted centres whose CIP code the source already proves; CIP runs once, not per trial
-    native: dict  # wanted centres carrying a tetrahedral tag on the source
+    native: dict  # wanted centres carrying a tetrahedral tag CIP could not label
 
     @classmethod
     def of(cls, mol, wanted, wanted_bonds):
@@ -261,7 +261,7 @@ class _StereoTargets:
         native = {
             idx: mol.GetAtomWithIdx(idx).GetChiralTag()
             for idx in wanted
-            if mol.GetAtomWithIdx(idx).GetChiralTag() in POINT_TAGS.values()
+            if idx not in defined and mol.GetAtomWithIdx(idx).GetChiralTag() in POINT_TAGS.values()
         }
         return cls(mol, wanted, wanted_bonds, tags, native)
 
@@ -316,7 +316,7 @@ class _StereoTargets:
         coded = {idx: POINT_TAGS[code] for idx, code in self.wanted.items() if code in POINT_TAGS}
         wrong_points += [
             idx
-            for idx, tag in (coded | self.native | self.tags).items()
+            for idx, tag in (self.native | coded | self.tags).items()
             if len(mapped) != self.mol.GetNumAtoms()
             or idx not in mapped
             or not (

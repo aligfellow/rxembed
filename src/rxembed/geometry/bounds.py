@@ -30,6 +30,7 @@ _MAX_SMOOTH_TOL = 0.4  # crossover ratio (not Angstrom) beyond which smoothing g
 MAX_SEED_COUNT = 250  # bound one RDKit DG search; stereo selection reuses this ceiling in small serial batches
 # RDKit's _setBondsAndAngles / DistGeom::addAngleTerms flag these paths as 179-180 degree angles.
 _NATIVE_LINEAR_MIN = math.radians(179.0)
+_LINEAR_DEGREE = 2  # a linear sp centre has two bonded neighbours; a third cannot sit at 180 deg to the same bond
 _LINEAR_PATHS = (
     (Chem.MolFromSmarts("*~*#*"), Chem.BondType.TRIPLE, Chem.BondType.DOUBLE),
     (Chem.MolFromSmarts("*=[D2]=*"), Chem.BondType.DOUBLE, Chem.BondType.SINGLE),
@@ -460,12 +461,15 @@ def _linearity_compatible_graph(mol, bounds, paths):
     """
     changes = {}
     for (i, j, k), order, lowered in paths:
-        windows = [(bounds[max(a, b), min(a, b)], bounds[min(a, b), max(a, b)]) for a, b in ((i, j), (j, k), (i, k))]
-        if any(not 0 < lo <= hi or not math.isfinite(hi) for lo, hi in windows):
-            continue
-        angles = triangle_angles(*windows)
-        if angles is None or angles[1] >= _NATIVE_LINEAR_MIN:
-            continue
+        if mol.GetAtomWithIdx(j).GetDegree() <= _LINEAR_DEGREE:
+            windows = [
+                (bounds[max(a, b), min(a, b)], bounds[min(a, b), max(a, b)]) for a, b in ((i, j), (j, k), (i, k))
+            ]
+            if any(not 0 < lo <= hi or not math.isfinite(hi) for lo, hi in windows):
+                continue
+            angles = triangle_angles(*windows)
+            if angles is None or angles[1] >= _NATIVE_LINEAR_MIN:
+                continue
         for a, b in ((i, j), (j, k)):
             bond = mol.GetBondBetweenAtoms(a, b)
             if bond.GetBondType() == order:

@@ -117,19 +117,39 @@ def test_bond_floors_hold_only_an_outer_metal_partner_outside_a_bond():
     assert floors[(2, 5)] > _PT.GetRcovalent(46) + _PT.GetRcovalent(1)
 
 
-def test_alkali_ion_embeds_at_ionic_contact_with_each_partner():
-    """A chelating acetate, and waters and a chloride drawn as arrows from the sodium, all rest at contact; each lone
-    partner is pulled to its window's middle and the chelate's linked arms are not."""
+def test_s_block_ion_embeds_at_ionic_contact_with_each_partner():
+    """Alkali and alkaline-earth ions rest at ionic contact with each partner; linked chelate arms carry no pull."""
     found, expected = {}, {}
-    for smiles, pulls in (("CC1=[O]->[Na+]<-[O-]1", 0), ("O->[Na+](<-O)(<-O)->[Cl]", 4)):
+    rows = (
+        ("CC1=[O]->[Na+]<-[O-]1", 11, 0),
+        ("O->[Na+](<-O)(<-O)->[Cl]", 11, 4),
+        ("[Br-]->[Mg+2]1<-[O-]C(C)(C)[c]->12ccccc2", 12, 1),
+    )
+    for smiles, atomic_num, pulls in rows:
         found[smiles, "pulls"] = len(distances.ionic_contacts(Chem.AddHs(rx.parse_smiles(smiles))).pulls)
         expected[smiles, "pulls"] = pulls
         ens = rx.embed(smiles, n=1, seed=1)
-        sodium = next(atom for atom in ens.mol.GetAtoms() if atom.GetAtomicNum() == 11)
+        ion = next(atom for atom in ens.mol.GetAtoms() if atom.GetAtomicNum() == atomic_num)
         pos = ens.mol.GetConformer(ens.ids[0]).GetPositions()
-        for partner in sodium.GetNeighbors():
-            contact = _PT.GetRcovalent(11) + _PT.GetRcovalent(partner.GetAtomicNum())
-            found[smiles, partner.GetIdx()] = np.linalg.norm(pos[sodium.GetIdx()] - pos[partner.GetIdx()])
+        for partner in ion.GetNeighbors():
+            contact = _PT.GetRcovalent(atomic_num) + _PT.GetRcovalent(partner.GetAtomicNum())
+            found[smiles, partner.GetIdx()] = np.linalg.norm(pos[ion.GetIdx()] - pos[partner.GetIdx()])
             expected[smiles, partner.GetIdx()] = pytest.approx(contact - 0.05, abs=0.2)  # 0.25 short to 0.15 long
 
     assert found == expected
+
+
+def test_mixed_covalent_and_dative_s_block_complex_keeps_its_covalent_bonds():
+    """A mixed covalent+dative s-block drawing (such as R-Mg(Br)<-THF) is not surrogated by ionic_contacts."""
+    grignard = Chem.AddHs(rx.parse_smiles("C[Mg](Br)<-O1CCCC1"))
+    cons = distances.ionic_contacts(grignard)
+    assert not cons.metals
+    assert not cons.distances
+    ens = rx.embed(grignard, n=1, seed=1, threads=1)
+    assert ens.ids == [0]
+    assert not ens.unrelaxed
+    assert all(report.ok for report in ens.check().values())
+    relaxed = rx.minimize(ens.mol)
+    assert relaxed.ids == [0]
+    assert not relaxed.unrelaxed
+    assert all(report.ok for report in relaxed.check().values())

@@ -664,3 +664,24 @@ def test_cxsmiles_reference_names_the_same_seating_after_a_ligand_edit(metal_not
     followed = rx.isomers(balanced_edit, reference=balanced_ref)
     assert followed
     assert rx.identity(followed[0]).centres[0].hand == expected
+
+
+def test_write_dative_flips_a_point_tag_that_disagrees_with_wanted_cip():
+    """A point whose wanted CIP code opposes the Mol's current tag flips instead of stalling on a native target."""
+    mol = rx.parse_smiles("C[C@H](O)CC")
+    wanted = LigandStereo(elements=(StereoElement(kind="point", atoms=(1,), symbols=("C",), code="R"),))
+
+    text, at, _bonds, _unwritable = write_dative(mol, wanted)
+
+    back = rx.parse_smiles(text)
+    assert defined_stereo_label(back).points == {at[1]: "R"}
+
+
+def test_eta2_single_bond_face_round_trips_without_spurious_winding():
+    """A 3D single-bond eta2 face carries no winding sign and round-trips through cxsmiles and identity."""
+    species = rx.isomers("Cc1ncc[n]12[CH-](C)->[Fe+2]<-2(<-[C-]#[O+])(<-[Cl-])<-[Cl-]", geometry="TET")[0]
+    built = rx.embed(species, n=1, seed=1, threads=1)
+
+    cx = rx.cxsmiles(built.mol)
+
+    assert rx.identity(rx.parse_smiles(cx)) == rx.identity(built.mol)

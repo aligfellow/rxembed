@@ -468,3 +468,26 @@ def test_renumber_atoms_keeps_each_atropisomer_axis_hand():
     for name, order in (("one end", one_end), ("both ends", both_ends), ("reversed", list(reversed(range(count))))):
         label = stereo.defined_stereo_label(stereo.renumber_atoms(mol, order))
         assert {(e.kind, frozenset(order[a] for a in e.atoms), e.code) for e in label.elements} == specified, name
+
+
+def test_atom_maps_never_flip_cip_or_poison_cache():
+    """Atom maps change neither CIP perception nor the map-free cache, even when they shift RDKit's Kekule form."""
+    smiles = "CC1=[N-]->[Re+]23(<-[C-]#[O+])(<-[C-]#[O+])<-[n]4c(C[P]->2(C)C)cccc4[C@@H]1[P]->3(C)C"
+    unmapped = Chem.AddHs(parse_smiles(smiles))
+    mapped = Chem.Mol(unmapped)
+    mapped.GetAtomWithIdx(9).SetAtomMapNum(99)
+    stereo._CIP_CACHE.clear()
+    expected = stereo.defined_stereo_label(unmapped, metal_indices(unmapped))
+    stereo._CIP_CACHE.clear()
+
+    mapped_label = stereo.defined_stereo_label(mapped, metal_indices(mapped))
+    after_cache = stereo.defined_stereo_label(unmapped, metal_indices(unmapped))
+    (centre,) = expected.points
+    retagged = Chem.Mol(mapped)
+    retagged.GetAtomWithIdx(centre).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    stereo.apply_point_stereo(retagged, expected, {centre})
+
+    assert expected.points == {18: "S"}
+    assert mapped_label == expected
+    assert after_cache == expected
+    assert stereo.defined_stereo_label(retagged, metal_indices(retagged)) == expected
